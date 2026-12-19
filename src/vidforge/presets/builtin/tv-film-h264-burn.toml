@@ -21,6 +21,9 @@ order = 203
 subtitles = "burn"
 audio_languages = []
 subtitle_languages = []
+# Оформление прожига текстовых субтитров (SRT/ASS).
+# Графические PGS/VobSub прожигаются как есть.
+subtitle_style = { color = "yellow", font = "", size = "medium" }
 
 [[pass]]
 label = "кодирование"

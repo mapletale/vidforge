@@ -23,7 +23,11 @@ from .engines import Runner, build_runner
 from .journal import Journal, RunLog
 from .presets.model import Engine
 from .probe import Prober
+from .subconv import make_styled_ass
 from .tracks import (
+    ExternalSubtitle,
+    Stream,
+    SubtitleMode,
     TrackSelection,
     find_external_subtitles,
     render_ffmpeg,
@@ -53,12 +57,43 @@ def select_for(
         return None
     policy = config.tracks
     externals = find_external_subtitles(source) if policy.external_subtitles else []
-    return select_tracks(
+    selection = select_tracks(
         policy,
         prober.tracks(source) if prober.available else None,
         externals,
         container=config.preset.container,
     )
+    burned = selection.burned
+    if policy.style is not None and isinstance(burned, Stream) and burned.is_bitmap:
+        selection.notes.append(
+            "это графические субтитры: прожгутся как есть, цвет и шрифт "
+            "к ним не применить"
+        )
+    return selection
+
+
+def apply_style(
+    selection: TrackSelection, config: EncodeConfig, source: Path, workdir: Path
+) -> None:
+    """Подменяет прожигаемые текстовые субтитры перекрашенным ASS."""
+    style = config.tracks.style
+    burned = selection.burned
+    if (
+        style is None
+        or selection.mode is not SubtitleMode.BURN
+        or burned is None
+        or (isinstance(burned, Stream) and burned.is_bitmap)
+    ):
+        return
+    styled = workdir / "styled.ass"
+    problem = make_styled_ass(burned, source, styled, style)
+    if problem:
+        selection.notes.append(problem)
+        return
+    selection.subtitles = []
+    selection.external = [
+        ExternalSubtitle(styled, burned.language, tail=".styled.ass")
+    ]
 
 
 class Transcoder:
@@ -120,6 +155,7 @@ class Transcoder:
             burn = ""
             selection = select_for(config, self.ctx.prober, task.source)
             if selection is not None:
+                apply_style(selection, config, task.source, linkdir)
                 if config.preset.engine is Engine.FFMPEG:
                     splices, burn = render_ffmpeg(
                         selection, task.source, linkdir, config.preset.container

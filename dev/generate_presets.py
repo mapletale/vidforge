@@ -226,6 +226,12 @@ def render(recipe: Recipe) -> str:
     lines.append(f"subtitles = {toml_string(recipe.subtitles.value)}")
     lines.append("audio_languages = []")
     lines.append("subtitle_languages = []")
+    if recipe.subtitles is SubtitleMode.BURN:
+        lines.append("# Оформление прожига текстовых субтитров (SRT/ASS).")
+        lines.append('# Графические PGS/VobSub прожигаются как есть.')
+        lines.append(
+            'subtitle_style = { color = "yellow", font = "", size = "medium" }'
+        )
     lines.append("")
     lines.append("[[pass]]")
     lines.append('label = "кодирование"')

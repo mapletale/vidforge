@@ -21,7 +21,14 @@ except ModuleNotFoundError:  # pragma: no cover
         tomllib = None  # type: ignore[assignment]
 
 from ..constants import APP_NAME
-from ..tracks import SubtitleMode, TrackPolicy, parse_languages
+from ..tracks import (
+    SubtitleMode,
+    SubtitleStyle,
+    TrackPolicy,
+    parse_color,
+    parse_languages,
+    parse_size,
+)
 from .model import Engine, PassSpec, Preset, PresetError, validate_preset
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
@@ -81,7 +88,23 @@ def _parse_tracks(data: dict, source: Path | str) -> TrackPolicy:
         raise PresetError(
             source, f"subtitles = {raw_mode!r}; допустимо: {allowed}"
         ) from None
+    style = None
+    raw_style = data.get("subtitle_style")
+    if raw_style is not None:
+        if not isinstance(raw_style, dict):
+            raise PresetError(
+                source, 'subtitle_style — таблица: { color = "yellow", ... }'
+            )
+        try:
+            style = SubtitleStyle(
+                color=parse_color(str(raw_style.get("color", "yellow"))),
+                font=str(raw_style.get("font", "")).strip(),
+                size=parse_size(raw_style.get("size", "medium")),
+            )
+        except ValueError as error:
+            raise PresetError(source, f"subtitle_style: {error}") from None
     return TrackPolicy(
+        style=style,
         audio_languages=languages["audio_languages"],
         subtitle_languages=languages["subtitle_languages"],
         subtitles=mode,

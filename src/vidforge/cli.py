@@ -7,7 +7,15 @@ import sys
 
 from .constants import APP_NAME, APP_VERSION
 from .deps import check_dependencies
-from .tracks import SubtitleMode, TrackPolicy, parse_languages
+from .tracks import (
+    SubtitleMode,
+    SubtitleStyle,
+    TrackPick,
+    TrackPolicy,
+    parse_color,
+    parse_languages,
+    parse_size,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,6 +57,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="субтитры: none — нет, soft — дорожками, forced — прожечь только "
         "forced-надписи, burn — прожечь полную дорожку (внешний .srt/.ass "
         "рядом с фильмом важнее встроенной)",
+    )
+    tracks.add_argument(
+        "--audio-track",
+        metavar="N[,M]",
+        help="конкретные звуковые дорожки по номерам, как в --dry-run",
+    )
+    tracks.add_argument(
+        "--sub-track",
+        metavar="N[,M]",
+        help="конкретные дорожки субтитров по номерам, как в --dry-run "
+        "(для burn берётся первая)",
+    )
+    tracks.add_argument(
+        "--sub-color",
+        metavar="ЦВЕТ",
+        help="цвет прожигаемых текстовых субтитров: yellow, white, cyan, "
+        "green или #RRGGBB; none — как в самих субтитрах",
+    )
+    tracks.add_argument(
+        "--sub-font", metavar="ШРИФТ", help="шрифт прожига, например \"DejaVu Sans\""
+    )
+    tracks.add_argument(
+        "--sub-size",
+        metavar="РАЗМЕР",
+        help="размер прожига: small, medium, large или пиксели на кадр 720p",
     )
     tracks.add_argument(
         "--keep-commentary",
@@ -110,18 +143,50 @@ def apply_track_flags(policy: TrackPolicy, args) -> TrackPolicy:
         changes["drop_commentary"] = False
     if args.no_external_subs:
         changes["external_subtitles"] = False
+    if args.audio_track:
+        changes["audio_picks"] = _positions("audio", args.audio_track)
+    if args.sub_track:
+        changes["subtitle_picks"] = _positions("subtitle", args.sub_track)
+    if args.sub_color is not None and args.sub_color.strip().lower() == "none":
+        changes["style"] = None
+    elif args.sub_color or args.sub_font or args.sub_size:
+        base = policy.style or SubtitleStyle()
+        changes["style"] = SubtitleStyle(
+            color=parse_color(args.sub_color) if args.sub_color else base.color,
+            font=args.sub_font.strip() if args.sub_font else base.font,
+            size=parse_size(args.sub_size) if args.sub_size else base.size,
+        )
     return replace(policy, **changes) if changes else policy
+
+
+def _positions(kind: str, raw: str) -> tuple[TrackPick, ...]:
+    """'2,1' -> дорожки №2 и №1 (номера с единицы, как показывает --dry-run)."""
+    picks = []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit() or int(part) < 1:
+            raise ValueError(f"номер дорожки должен быть числом от 1: {part!r}")
+        picks.append(TrackPick(kind, position=int(part) - 1))
+    return tuple(picks)
 
 
 def _track_flags_given(args) -> bool:
     return any(
         (args.audio_lang is not None, args.sub_lang is not None, args.subs,
-         args.keep_commentary, args.no_external_subs)
+         args.keep_commentary, args.no_external_subs, args.audio_track,
+         args.sub_track, args.sub_color, args.sub_font, args.sub_size)
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:  # ошибки в цветах, размерах и номерах дорожек — сразу
+        apply_track_flags(TrackPolicy(), args)
+    except ValueError as error:
+        print(f"Ошибка в флагах дорожек: {error}", file=sys.stderr)
+        return 2
 
     from rich.console import Console
     from rich.table import Table
