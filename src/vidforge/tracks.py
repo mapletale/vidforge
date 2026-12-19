@@ -139,6 +139,11 @@ class Stream:
         return self.codec in BITMAP_SUBTITLE_CODECS
 
     @property
+    def kind_label(self) -> str:
+        """Для субтитров: текстовые (можно перекрасить) или графические."""
+        return "графика" if self.is_bitmap else "текст"
+
+    @property
     def looks_forced(self) -> bool:
         return self.forced or bool(_FORCED_TITLE_RE.search(self.title))
 
@@ -151,8 +156,10 @@ class Stream:
         text = " ".join(parts)
         if self.title:
             text += f" «{self.title}»"
-        if self.looks_forced and self.kind == "subtitle":
-            text += " [forced]"
+        if self.kind == "subtitle":
+            text += f" [{self.kind_label}]"
+            if self.looks_forced:
+                text += " [forced]"
         if self.commentary:
             text += " [комментарий]"
         return text
@@ -214,6 +221,13 @@ class ExternalSubtitle:
     path: Path
     language: str = UNDEFINED
     forced: bool = False
+    #: Часть имени после названия видео: «.rus.forced.ass». По ней внешний
+    #: файл, выбранный в мастере, узнаётся в соседних сериях.
+    tail: str = ""
+
+    @property
+    def is_text(self) -> bool:
+        return True
 
     @property
     def format(self) -> str:
@@ -222,7 +236,7 @@ class ExternalSubtitle:
 
     def describe(self) -> str:
         kind = self.path.suffix.lstrip(".").lower()
-        text = f"{self.language} {kind} «{self.path.name}»"
+        text = f"{self.language} {kind} [текст] «{self.path.name}»"
         if self.forced:
             text += " [forced]"
         return text
@@ -263,11 +277,217 @@ def find_external_subtitles(video: Path) -> list[ExternalSubtitle]:
                     forced = True
                 elif lowered in _CANONICAL or re.fullmatch(r"[a-z]{3}", lowered):
                     language = normalize_language(lowered)
-            found.append(ExternalSubtitle(entry, language, forced))
+            found.append(
+                ExternalSubtitle(
+                    entry, language, forced, tail=entry.name[len(stem):]
+                )
+            )
     return found
 
 
 # ---------------------------------------------------------------- политика
+
+
+@dataclass(frozen=True, slots=True)
+class TrackPick:
+    """Конкретная дорожка, выбранная в мастере или флагом.
+
+    В мастере дорожку выбирают по образцу из первой серии, а в остальных
+    файлах ищется такая же: тот же язык, по возможности тот же формат,
+    название и признак forced. Флаги --audio-track/--sub-track задают
+    просто номер дорожки.
+    """
+
+    kind: str  # "audio" | "subtitle"
+    #: Номер дорожки своего типа с нуля; если задан, остальное не важно.
+    position: int | None = None
+    language: str = UNDEFINED
+    codec: str = ""
+    title: str = ""
+    forced: bool = False
+    #: Для внешнего файла — хвост имени («.rus.ass»), иначе пусто.
+    external_tail: str = ""
+
+    @classmethod
+    def of(cls, item: Stream | ExternalSubtitle) -> TrackPick:
+        if isinstance(item, ExternalSubtitle):
+            return cls(
+                "subtitle", language=item.language, forced=item.forced,
+                external_tail=item.tail or item.path.name,
+            )
+        return cls(
+            item.kind, language=item.language, codec=item.codec,
+            title=item.title, forced=item.looks_forced,
+        )
+
+    @property
+    def is_external(self) -> bool:
+        return bool(self.external_tail)
+
+    def match(self, streams: tuple[Stream, ...] | list[Stream]) -> Stream | None:
+        if self.position is not None:
+            return next((s for s in streams if s.position == self.position), None)
+        best: Stream | None = None
+        best_score = -1
+        for stream in streams:
+            if stream.language != self.language:
+                continue
+            score = (
+                (2 if stream.codec == self.codec else 0)
+                + (2 if stream.title == self.title else 0)
+                + (1 if stream.looks_forced == self.forced else 0)
+            )
+            if score > best_score:
+                best, best_score = stream, score
+        return best
+
+    def match_external(
+        self, files: list[ExternalSubtitle]
+    ) -> ExternalSubtitle | None:
+        exact = next((f for f in files if f.tail == self.external_tail), None)
+        if exact is not None:
+            return exact
+        suffix = Path(self.external_tail).suffix.lower()
+        return next(
+            (
+                f for f in files
+                if f.language == self.language
+                and f.forced == self.forced
+                and f.path.suffix.lower() == suffix
+            ),
+            None,
+        )
+
+    def describe(self) -> str:
+        if self.position is not None:
+            return f"#{self.position + 1}"
+        if self.is_external:
+            return f"файл *{self.external_tail}"
+        text = self.language
+        if self.codec:
+            text += f" {self.codec}"
+        if self.title:
+            text += f" «{self.title}»"
+        if self.forced:
+            text += " [forced]"
+        return text
+
+
+# ------------------------------------------------------------- стиль
+
+
+#: Именованные цвета для прожига: имя -> RRGGBB.
+NAMED_COLORS = {
+    "yellow": "FFFF00", "жёлтый": "FFFF00", "желтый": "FFFF00",
+    "white": "FFFFFF", "белый": "FFFFFF",
+    "cyan": "00FFFF", "голубой": "00FFFF",
+    "green": "00FF00", "зелёный": "00FF00", "зеленый": "00FF00",
+}
+
+#: Размер шрифта — высота в пикселях для кадра 720 строк.
+NAMED_SIZES = {"small": 40, "medium": 48, "large": 60,
+               "мелкий": 40, "средний": 48, "крупный": 60}
+
+
+def parse_color(raw: str) -> str:
+    """'yellow', 'жёлтый', '#FFCC00', 'ffcc00' -> 'FFCC00'."""
+    value = raw.strip().lower()
+    if value in NAMED_COLORS:
+        return NAMED_COLORS[value]
+    value = value.lstrip("#")
+    if re.fullmatch(r"[0-9a-f]{6}", value):
+        return value.upper()
+    raise ValueError(
+        f"непонятный цвет {raw!r}: yellow, white, cyan, green или #RRGGBB"
+    )
+
+
+def parse_size(raw: str | int) -> int:
+    value = str(raw).strip().lower()
+    if value in NAMED_SIZES:
+        return NAMED_SIZES[value]
+    if value.isdigit() and 10 <= int(value) <= 200:
+        return int(value)
+    raise ValueError(
+        f"непонятный размер {raw!r}: small, medium, large или число 10–200"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SubtitleStyle:
+    """Как выглядят прожжённые текстовые субтитры.
+
+    Применяется только к текстовым (SRT, ASS): графические PGS/VobSub —
+    это картинки, их цвет и шрифт поменять нельзя.
+    """
+
+    color: str = "FFFF00"  # RRGGBB
+    font: str = ""  # пусто — шрифт не менять
+    size: int = 48  # пикселей на кадр 720 строк
+
+    def describe(self) -> str:
+        name = next(
+            (k for k, v in NAMED_COLORS.items() if v == self.color and k.isascii()),
+            f"#{self.color}",
+        )
+        parts = [name, f"{self.size}px@720p"]
+        if self.font:
+            parts.insert(1, self.font)
+        return ", ".join(parts)
+
+    @property
+    def ass_colour(self) -> str:
+        """ASS хранит цвет как &HAABBGGRR."""
+        rr, gg, bb = self.color[0:2], self.color[2:4], self.color[4:6]
+        return f"&H00{bb}{gg}{rr}"
+
+
+def restyle_ass(text: str, style: SubtitleStyle, plain: bool) -> str:
+    """Перекрашивает стили ASS-файла.
+
+    plain=True — субтитры пришли из SRT и у них один стиль по умолчанию:
+    ставим цвет, шрифт, размер и чёрную обводку для читаемости.
+    plain=False — настоящий ASS с оформлением: меняем только цвет и шрифт,
+    размеры и положение надписей оставляем как задумал автор.
+    """
+    lines = text.splitlines()
+    play_res_y = 288
+    for line in lines:
+        match = re.match(r"\s*PlayResY\s*:\s*(\d+)", line, re.IGNORECASE)
+        if match:
+            play_res_y = int(match.group(1)) or 288
+    size = max(1, round(style.size * play_res_y / 720))
+
+    out: list[str] = []
+    in_styles = False
+    fields: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_styles = stripped.lower() in ("[v4+ styles]", "[v4 styles]")
+            fields = []
+        elif in_styles and stripped.lower().startswith("format:"):
+            fields = [f.strip().lower() for f in stripped[7:].split(",")]
+        elif in_styles and fields and stripped.lower().startswith("style:"):
+            values = [v.strip() for v in stripped[6:].split(",", len(fields) - 1)]
+            changes = {"primarycolour": style.ass_colour}
+            if style.font:
+                changes["fontname"] = style.font
+            if plain:
+                changes.update({
+                    "fontsize": str(size),
+                    "outlinecolour": "&H00000000",
+                    "backcolour": "&H80000000",
+                    "borderstyle": "1",
+                    "outline": str(max(1, round(size / 16))),
+                    "shadow": "1",
+                })
+            for name, value in changes.items():
+                if name in fields and fields.index(name) < len(values):
+                    values[fields.index(name)] = value
+            line = "Style: " + ",".join(values)
+        out.append(line)
+    return "\n".join(out) + "\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,14 +501,28 @@ class TrackPolicy:
     external_subtitles: bool = True
     #: Сколько звуковых дорожек оставить, 0 — без ограничения.
     audio_limit: int = 0
+    #: Конкретные дорожки; если заданы, языки служат только запасным путём.
+    audio_picks: tuple[TrackPick, ...] = ()
+    subtitle_picks: tuple[TrackPick, ...] = ()
+    #: Оформление прожига; None — как в самих субтитрах.
+    style: SubtitleStyle | None = None
 
     def describe(self) -> str:
-        audio = ", ".join(self.audio_languages) or "все"
+        if self.audio_picks:
+            audio = "; ".join(p.describe() for p in self.audio_picks)
+        else:
+            audio = ", ".join(self.audio_languages) or "все"
         if self.audio_limit:
             audio += f", не больше {self.audio_limit}"
         subs = self.subtitles.title
         if self.subtitles in (SubtitleMode.SOFT, SubtitleMode.BURN):
-            subs += f" ({', '.join(self.subtitle_languages) or 'любой язык'})"
+            if self.subtitle_picks:
+                picks = "; ".join(p.describe() for p in self.subtitle_picks)
+                subs += f" ({picks})"
+            else:
+                subs += f" ({', '.join(self.subtitle_languages) or 'любой язык'})"
+            if self.subtitles is SubtitleMode.BURN and self.style:
+                subs += f", стиль: {self.style.describe()}"
         text = f"звук: {audio}; субтитры: {subs}"
         if not self.drop_commentary:
             text += "; с комментариями"
@@ -375,6 +609,13 @@ def select_tracks(
     external = list(external or []) if policy.external_subtitles else []
 
     # ---- звук ---------------------------------------------------------
+    picked_audio: list[Stream] = []
+    for pick in policy.audio_picks:
+        stream = pick.match(source.audio)
+        if stream is None:
+            selection.notes.append(f"нет звуковой дорожки {pick.describe()}")
+        elif stream not in picked_audio:
+            picked_audio.append(stream)
     candidates = list(source.audio)
     if policy.drop_commentary:
         without = [s for s in candidates if not s.commentary]
@@ -392,6 +633,10 @@ def select_tracks(
         )
     elif missing and audio:
         selection.notes.append(f"нет звука на {', '.join(missing)}")
+    if picked_audio:
+        audio = picked_audio
+    elif policy.audio_picks:
+        selection.notes.append("выбранного звука нет — взят по языкам")
     if policy.audio_limit and len(audio) > policy.audio_limit:
         if not policy.audio_languages:
             # Без предпочтений по языку первой ставим дорожку по умолчанию.
@@ -403,6 +648,43 @@ def select_tracks(
     mode = policy.subtitles
     if mode in (SubtitleMode.NONE, SubtitleMode.FORCED):
         return selection
+
+    if policy.subtitle_picks:
+        internal_picked: list[Stream] = []
+        external_picked: list[ExternalSubtitle] = []
+        for pick in policy.subtitle_picks:
+            if pick.is_external:
+                found = pick.match_external(external)
+                target: list = external_picked
+            else:
+                found = pick.match(source.subtitles)
+                target = internal_picked
+            if found is None:
+                selection.notes.append(f"нет субтитров {pick.describe()}")
+            elif found not in target:
+                target.append(found)
+        if mode is SubtitleMode.BURN:
+            first = policy.subtitle_picks[0]
+            if first.is_external and external_picked:
+                selection.external = external_picked[:1]
+            elif internal_picked:
+                selection.subtitles = internal_picked[:1]
+            elif external_picked:
+                selection.external = external_picked[:1]
+            if selection.burned is not None:
+                return selection
+            selection.notes.append("выбранных субтитров нет — подбор по языку")
+        else:
+            if container == "mp4":
+                bitmap = [s for s in internal_picked if s.is_bitmap]
+                if bitmap:
+                    selection.notes.append(
+                        "графические субтитры не помещаются в MP4 и пропущены"
+                    )
+                internal_picked = [s for s in internal_picked if not s.is_bitmap]
+            selection.subtitles = internal_picked
+            selection.external = external_picked
+            return selection
 
     internal, _ = _by_language(list(source.subtitles), policy.subtitle_languages)
     outside, _ = _by_language(external, policy.subtitle_languages)

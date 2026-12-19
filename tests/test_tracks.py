@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from pathlib import Path
 
 import pytest
@@ -12,17 +13,23 @@ from vidforge.config import EncodeConfig, SaveMode
 from vidforge.journal import RunLock
 from vidforge.presets.model import PresetError, Substitutions, expand, validate_args
 from vidforge.presets.registry import BUILTIN_DIR, load_registry, parse_preset
+from vidforge.subconv import make_styled_ass
 from vidforge.tracks import (
     ExternalSubtitle,
     SourceTracks,
     Stream,
     SubtitleMode,
+    SubtitleStyle,
+    TrackPick,
     TrackPolicy,
     find_external_subtitles,
     normalize_language,
+    parse_color,
     parse_languages,
+    parse_size,
     render_ffmpeg,
     render_handbrake,
+    restyle_ass,
     select_tracks,
     streams_from_ffprobe,
 )
@@ -347,3 +354,170 @@ def test_run_lock_is_exclusive(tmp_path: Path, monkeypatch) -> None:
     assert RunLock.acquire(tmp_path / "other") is not None
     first.release()
     assert RunLock.acquire(tmp_path / "out") is not None
+
+
+# ----------------------------------------------- выбор конкретных дорожек
+
+
+def test_pick_by_example_finds_same_track_in_other_file() -> None:
+    # В другой серии порядок другой, но русские полные субтитры те же.
+    other = SourceTracks(
+        audio=(audio(0, "rus", 2), audio(1, "eng", 6)),
+        subtitles=(sub(0, "eng"), sub(1, "rus"), sub(2, "rus", forced=True,
+                                                     title="Надписи")),
+    )
+    pick = TrackPick.of(FILM.subtitles[1])  # rus, полные
+    assert pick.match(other.subtitles).position == 1
+    forced = TrackPick.of(FILM.subtitles[0])
+    assert forced.match(other.subtitles).position == 2
+
+
+def test_audio_picks_override_languages() -> None:
+    policy = TrackPolicy(
+        audio_languages=("eng",),
+        audio_picks=(TrackPick.of(FILM.audio[1]),),
+    )
+    assert [s.position for s in select_tracks(policy, FILM).audio] == [1]
+
+
+def test_position_pick_from_flag() -> None:
+    policy = TrackPolicy(
+        subtitles=SubtitleMode.BURN,
+        subtitle_picks=(TrackPick("subtitle", position=2),),
+    )
+    burned = select_tracks(policy, FILM).burned
+    assert isinstance(burned, Stream) and burned.is_bitmap
+
+
+def test_external_pick_matches_by_name_tail(tmp_path: Path) -> None:
+    first = ExternalSubtitle(tmp_path / "S01E01.rus.srt", "rus", tail=".rus.srt")
+    second = ExternalSubtitle(tmp_path / "S01E02.rus.srt", "rus", tail=".rus.srt")
+    policy = TrackPolicy(
+        subtitles=SubtitleMode.BURN, subtitle_picks=(TrackPick.of(first),)
+    )
+    assert select_tracks(policy, FILM, [second]).burned == second
+
+
+def test_missing_pick_falls_back_with_a_note() -> None:
+    policy = TrackPolicy(
+        subtitles=SubtitleMode.BURN,
+        subtitle_languages=("rus",),
+        subtitle_picks=(TrackPick("subtitle", language="jpn"),),
+    )
+    selection = select_tracks(policy, FILM)
+    assert selection.burned is not None
+    assert any("jpn" in note for note in selection.notes)
+
+
+# ------------------------------------------------------------------ стиль
+
+
+SRT_AS_ASS = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, \
+BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
+BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,0
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Привет, мир
+"""
+
+
+def _style_line(text: str) -> list[str]:
+    line = next(x for x in text.splitlines() if x.startswith("Style:"))
+    return line[6:].split(",")
+
+
+def test_colours_and_sizes_parse() -> None:
+    assert parse_color("yellow") == "FFFF00"
+    assert parse_color("жёлтый") == "FFFF00"
+    assert parse_color("#ffd000") == "FFD000"
+    assert SubtitleStyle(color="FFD000").ass_colour == "&H0000D0FF"
+    assert parse_size("large") == 60 and parse_size("52") == 52
+    for bad in ("purple-ish", "#12345"):
+        with pytest.raises(ValueError):
+            parse_color(bad)
+    with pytest.raises(ValueError):
+        parse_size("huge")
+
+
+def test_restyle_plain_srt_sets_everything() -> None:
+    style = SubtitleStyle(color="FFFF00", font="DejaVu Sans", size=60)
+    values = _style_line(restyle_ass(SRT_AS_ASS, style, plain=True))
+    assert values[1] == "DejaVu Sans"
+    assert values[2] == "24"  # 60px на 720 строк -> 24 на PlayResY 288
+    assert values[3] == "&H0000FFFF"
+    assert values[15] == "1" and int(values[16]) >= 1  # обводка
+    assert "Привет, мир" in restyle_ass(SRT_AS_ASS, style, plain=True)
+
+
+def test_restyle_real_ass_keeps_layout() -> None:
+    style = SubtitleStyle(color="FFFF00", font="", size=60)
+    values = _style_line(restyle_ass(SRT_AS_ASS, style, plain=False))
+    assert values[1] == "Arial" and values[2] == "16"
+    assert values[3] == "&H0000FFFF"
+
+
+def test_style_is_read_from_preset() -> None:
+    preset = parse_preset(
+        {
+            "id": "t", "name": "t", "engine": "ffmpeg", "subtitles": "burn",
+            "subtitle_style": {"color": "white", "font": "Arial", "size": "small"},
+            "pass": [{"args": ["-i", "{input}", "{maps}", "{output}"]}],
+        },
+        "тест",
+    )
+    assert preset.tracks.style == SubtitleStyle("FFFFFF", "Arial", 40)
+
+
+def test_builtin_burn_presets_are_yellow() -> None:
+    registry = load_registry([BUILTIN_DIR])
+    for preset_id in ("firehd8-film-h265-burn", "tv-film-h264-burn"):
+        style = registry.get(preset_id).tracks.style
+        assert style is not None and style.color == "FFFF00"
+
+
+def test_style_and_track_flags() -> None:
+    policy = apply_track_flags(
+        TrackPolicy(),
+        _args("--sub-track", "2", "--audio-track", "2,1",
+              "--sub-color", "white", "--sub-size", "large"),
+    )
+    assert [p.position for p in policy.audio_picks] == [1, 0]
+    assert policy.subtitle_picks[0].position == 1
+    assert policy.style == SubtitleStyle("FFFFFF", "", 60)
+    yellow = TrackPolicy(style=SubtitleStyle())
+    assert apply_track_flags(yellow, _args("--sub-color", "none")).style is None
+    with pytest.raises(ValueError):
+        apply_track_flags(TrackPolicy(), _args("--sub-track", "0"))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нужен ffmpeg")
+def test_cp1251_srt_becomes_yellow_ass(tmp_path: Path) -> None:
+    srt = tmp_path / "Фильм.rus.srt"
+    srt.write_bytes(
+        "1\n00:00:01,000 --> 00:00:02,000\nЖёлтый текст\n".encode("cp1251")
+    )
+    out = tmp_path / "styled.ass"
+    problem = make_styled_ass(
+        ExternalSubtitle(srt, "rus"), tmp_path / "video.mkv", out,
+        SubtitleStyle(color="FFFF00", font="DejaVu Sans", size=48),
+    )
+    assert problem is None
+    text = out.read_text(encoding="utf-8")
+    assert "Жёлтый текст" in text
+    assert _style_line(text)[3] == "&H0000FFFF"
+
+
+def test_graphic_subtitles_are_not_restyled(tmp_path: Path) -> None:
+    pgs = sub(2, "eng", codec="hdmv_pgs_subtitle")
+    problem = make_styled_ass(
+        pgs, tmp_path / "video.mkv", tmp_path / "x.ass", SubtitleStyle()
+    )
+    assert problem and "графические" in problem
