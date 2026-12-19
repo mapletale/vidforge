@@ -1,0 +1,23 @@
+# Ночной прогон: ~/.config/systemd/user/vidforge-night.service
+# Включить:  systemctl --user enable --now vidforge-night.timer
+# Путь к папке и пресет поменяйте на свои.
+[Unit]
+Description=vidforge — ночное перекодирование
+
+[Service]
+Type=oneshot
+# --plain обязателен: живая панель под systemd превратится в мусор.
+# --until 07:00 не даст захватить утро, --nice/--idle-io отдадут машину вам.
+# %h/.local/bin — сюда pipx кладёт команду vidforge.
+ExecStart=%h/.local/bin/vidforge \
+    --input  /media/plex02/Кино \
+    --preset vhs-320p \
+    --audio-lang rus,eng \
+    --until  07:00 \
+    --batches 2 \
+    --nice 15 --idle-io \
+    --plain --yes
+# Остановка: текущие файлы прерываются и откатываются, оригиналы целы,
+# недоделанное продолжится в следующую ночь.
+KillSignal=SIGINT
+TimeoutStopSec=2min

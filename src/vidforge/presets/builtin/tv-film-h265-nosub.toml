@@ -1,0 +1,47 @@
+# СГЕНЕРИРОВАНО dev/generate_presets.py — не редактируйте здесь.
+# Параметры кодека перенесены из bash-версии дословно и покрыты тестами.
+# Чтобы изменить рецепт под себя, скопируйте файл в
+# ~/.config/vidforge/presets/ — версия оттуда перекроет эту.
+
+id = "tv-film-h265-nosub"
+name = "ТВ 1080p · кино · H.265 · без субтитров"
+description = """\
+1080p с копированием звука, субтитры не переносятся вовсе."""
+
+engine = "handbrake"
+suffix = "TV_Film_H265_NoSub"
+container = "mp4"
+memory_per_job_mb = 2500
+cpu_per_job = 4
+order = 204
+
+# Дорожки: режим субтитров и языки по умолчанию.
+# Флаги --subs, --audio-lang, --sub-lang перекрывают эти значения.
+subtitles = "none"
+audio_languages = []
+subtitle_languages = []
+
+[[pass]]
+label = "кодирование"
+args = [
+  "-i", "{input}",
+  "-o", "{output}",
+  "-O",
+  "--markers",
+  "--crop", "auto",
+  "--rate", "auto",
+  "--vfr",
+  "--maxWidth", "1920",
+  "--maxHeight", "1080",
+  "{audio}",
+  "-E", "copy",
+  "--audio-fallback", "av_aac",
+  "-B", "448",
+  "{subtitles}",
+  "--encoder", "x265",
+  "--quality", "25",
+  "--encoder-preset", "medium",
+  "--encoder-profile", "main",
+  "--encoder-level", "4.1",
+  "--encopts", "ref=4:bframes=3:keyint=240:vbv-maxrate=2500:vbv-bufsize=5000:pools={threads}:frame-threads=1",
+]

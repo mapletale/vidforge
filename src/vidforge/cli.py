@@ -1,0 +1,444 @@
+"""Точка входа: разбор аргументов, мастер, план, запуск, отчёт."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from .constants import APP_NAME, APP_VERSION
+from .deps import check_dependencies
+from .tracks import SubtitleMode, TrackPolicy, parse_languages
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=APP_NAME,
+        description="Пакетное перекодирование видео (HandBrake / ffmpeg).",
+        epilog="Без аргументов запускается интерактивный мастер.",
+    )
+    parser.add_argument("--version", action="version", version=APP_VERSION)
+
+    what = parser.add_argument_group("что обрабатывать")
+    what.add_argument("-i", "--input", metavar="ПАПКА", help="папка с видео")
+    what.add_argument("-p", "--preset", metavar="ID", help="id пресета")
+    what.add_argument(
+        "--list-presets", action="store_true", help="показать пресеты и выйти"
+    )
+    what.add_argument(
+        "--replace",
+        action="store_true",
+        help="кодировать на месте с удалением оригиналов",
+    )
+
+    tracks = parser.add_argument_group(
+        "дорожки (по умолчанию — как задано в пресете)"
+    )
+    tracks.add_argument(
+        "--audio-lang",
+        metavar="ЯЗЫКИ",
+        help="языки звука по порядку предпочтения, например rus,eng; all — все",
+    )
+    tracks.add_argument(
+        "--sub-lang",
+        metavar="ЯЗЫКИ",
+        help="языки субтитров по порядку, например rus; all — любые",
+    )
+    tracks.add_argument(
+        "--subs",
+        choices=[mode.value for mode in SubtitleMode],
+        help="субтитры: none — нет, soft — дорожками, forced — прожечь только "
+        "forced-надписи, burn — прожечь полную дорожку (внешний .srt/.ass "
+        "рядом с фильмом важнее встроенной)",
+    )
+    tracks.add_argument(
+        "--keep-commentary",
+        action="store_true",
+        help="не выбрасывать дорожки с комментариями",
+    )
+    tracks.add_argument(
+        "--no-external-subs",
+        action="store_true",
+        help="не искать .srt/.ass рядом с видео",
+    )
+    tracks.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="показать план и выбранные дорожки, ничего не кодируя",
+    )
+
+    limits = parser.add_argument_group("ночной режим")
+    limits.add_argument("--batches", type=int, metavar="N", help="не более N волн")
+    limits.add_argument("--files", type=int, metavar="N", help="не более N файлов")
+    limits.add_argument(
+        "--until", metavar="ЧЧ:ММ", help="не начинать новые файлы после этого времени"
+    )
+    limits.add_argument(
+        "--for", dest="for_", metavar="6h30m", help="работать не дольше указанного"
+    )
+
+    how = parser.add_argument_group("как выполнять")
+    how.add_argument("-j", "--jobs", type=int, metavar="N", help="параллельных задач")
+    how.add_argument(
+        "--nice", type=int, default=0, metavar="N", help="снизить приоритет (0-19)"
+    )
+    how.add_argument(
+        "--idle-io", action="store_true", help="фоновый приоритет диска (ionice -c3)"
+    )
+    how.add_argument(
+        "-y", "--yes", action="store_true", help="не спрашивать подтверждения"
+    )
+    how.add_argument(
+        "--plain",
+        action="store_true",
+        help="построчный вывод вместо живой панели (для cron/systemd)",
+    )
+    return parser
+
+
+def apply_track_flags(policy: TrackPolicy, args) -> TrackPolicy:
+    """Флаги командной строки поверх политики из пресета или мастера."""
+    from dataclasses import replace
+
+    changes: dict = {}
+    if args.audio_lang is not None:
+        changes["audio_languages"] = parse_languages(args.audio_lang)
+    if args.sub_lang is not None:
+        changes["subtitle_languages"] = parse_languages(args.sub_lang)
+    if args.subs:
+        changes["subtitles"] = SubtitleMode(args.subs)
+    if args.keep_commentary:
+        changes["drop_commentary"] = False
+    if args.no_external_subs:
+        changes["external_subtitles"] = False
+    return replace(policy, **changes) if changes else policy
+
+
+def _track_flags_given(args) -> bool:
+    return any(
+        (args.audio_lang is not None, args.sub_lang is not None, args.subs,
+         args.keep_commentary, args.no_external_subs)
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    from rich.console import Console
+    from rich.table import Table
+
+    from .config import EncodeConfig, SaveMode
+    from .cpustat import suggest_jobs
+    from .discovery import build_plan, cleanup_stale
+    from .journal import Journal, RunLog
+    from .limits import WorkLimit, parse_clock, parse_duration
+    from .planner import plan_parallelism
+    from .presets.registry import ensure_user_dir, load_registry
+    from .probe import Prober
+    from .runner import Runner
+    from .ui.dashboard import Dashboard
+    from .ui.plain import PlainReporter
+    from .ui.report import render_report
+    from .ui.theme import VIDFORGE_THEME
+    from .ui.wizard import (
+        Cancelled,
+        build_config,
+        confirm_start,
+        show_banner,
+        show_conflicts,
+        summary_panel,
+    )
+    from .utils import expand_user_path, free_space, human_size
+
+    console = Console(theme=VIDFORGE_THEME, highlight=False)
+    registry = load_registry()
+
+    # ---- список пресетов ------------------------------------------
+    if args.list_presets:
+        table = Table(title="Доступные пресеты", border_style="panel.border")
+        table.add_column("id", style="key")
+        table.add_column("название", style="value")
+        table.add_column("движок", style="muted")
+        table.add_column("откуда", style="muted", overflow="fold")
+        for preset in registry.presets:
+            table.add_row(
+                preset.id,
+                preset.name,
+                preset.engine.value
+                + (f" ×{len(preset.passes)}" if preset.multipass else ""),
+                "встроенный" if preset.builtin else str(preset.source),
+            )
+        console.print(table)
+        console.print(f"[muted]Свои пресеты кладите в {ensure_user_dir()}[/muted]")
+        for error in registry.errors:
+            console.print(f"[err]Битый пресет:[/err] {error}")
+        return 0
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    plain = args.plain or not interactive
+
+    if not plain:
+        console.clear()
+        show_banner(console)
+
+    # ---- зависимости ----------------------------------------------
+    report = check_dependencies()
+    for name in report.missing_optional:
+        console.print(f"[warn]Нет {name}.[/warn] [muted]{report.hints[name]}[/muted]")
+    for error in registry.errors:
+        console.print(f"[warn]Пресет пропущен:[/warn] {error}")
+
+    # ---- конфигурация ---------------------------------------------
+    if args.input:
+        input_dir = expand_user_path(args.input)
+        if not input_dir.is_dir():
+            console.print(f"[err]Папка не найдена:[/err] {input_dir}")
+            return 1
+
+        if not args.preset:
+            console.print(
+                "[err]С --input нужен и --preset.[/err] Список: --list-presets"
+            )
+            return 1
+        preset = registry.get(args.preset)
+        if preset is None:
+            console.print(
+                f"[err]Нет пресета с id {args.preset!r}.[/err] "
+                "Список: --list-presets"
+            )
+            return 1
+
+        try:
+            limit = WorkLimit(
+                files=args.files,
+                batches=args.batches,
+                until=parse_clock(args.until) if args.until else None,
+                duration=parse_duration(args.for_) if args.for_ else None,
+            )
+        except ValueError as error:
+            console.print(f"[err]Ошибка в ограничении:[/err] {error}")
+            return 1
+
+        parallel = plan_parallelism(
+            memory_per_job_mb=preset.memory_per_job_mb,
+            cpu_per_job=preset.cpu_per_job,
+            jobs_override=args.jobs,
+        )
+        config = EncodeConfig(
+            input_dir=input_dir.resolve(),
+            preset=preset,
+            save_mode=SaveMode.REPLACE if args.replace else SaveMode.SEPARATE,
+            jobs=parallel.jobs,
+            threads_per_job=parallel.threads_per_job,
+            limit=limit,
+            nice=args.nice,
+            idle_io=args.idle_io,
+            track_policy=apply_track_flags(preset.tracks, args),
+        )
+    else:
+        if not interactive:
+            console.print(
+                "[err]Нет терминала для мастера.[/err] "
+                "Укажите --input и --preset."
+            )
+            return 1
+        try:
+            config = build_config(console, registry)
+        except (Cancelled, KeyboardInterrupt):
+            console.print("[muted]Отменено.[/muted]")
+            return 0
+        config = replace_runtime_flags(config, args)
+
+    engine_report = check_dependencies((config.preset.engine.binary,))
+    if not engine_report.ok:
+        for name in engine_report.missing_required:
+            console.print(
+                f"[err]Не найдена обязательная утилита:[/err] {name}\n"
+                f"[muted]{engine_report.hints[name]}[/muted]"
+            )
+        return 1
+    if config.replace and not report.has_ffprobe:
+        console.print(
+            "[err]Режим с заменой оригиналов требует ffprobe:[/err] без него "
+            "нельзя проверить длительность результата перед удалением."
+        )
+        return 1
+
+    if _track_flags_given(args) and not config.preset.supports_tracks:
+        console.print(
+            f"[warn]Пресет {config.preset.id} не поддерживает выбор дорожек[/warn] "
+            "[muted](в его args нет {audio}/{subtitles}/{maps}) — флаги "
+            "дорожек не действуют.[/muted]"
+        )
+
+    # Два запуска над одной папкой удалили бы временные файлы друг друга.
+    from .journal import RunLock
+
+    lock = RunLock.acquire(config.output_dir)
+    if lock is None:
+        console.print(
+            f"[err]Над {config.output_dir} уже работает другой запуск "
+            f"{APP_NAME}.[/err]"
+        )
+        return 1
+
+    # ---- план ------------------------------------------------------
+    journal = Journal()
+    prober = Prober()
+    plan = build_plan(config, journal, prober)
+
+    if not plan.tasks:
+        console.print("[err]В выбранной папке не найдено видеофайлов.[/err]")
+        return 1
+
+    if not plain:
+        show_conflicts(console, plan)
+
+    if args.dry_run:
+        if plan.pending:
+            show_dry_run(console, config, plan, prober)
+        else:
+            console.print("[ok]Всё уже обработано — работать не над чем.[/ok]")
+        return 0
+
+    if not config.replace:
+        try:
+            config.output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            console.print(f"[err]Не удалось создать папку результата:[/err] {error}")
+            return 1
+
+    free_bytes = free_space(config.output_dir)
+    if not plain:
+        console.print(summary_panel(config, plan, free_bytes))
+
+    if not plan.pending:
+        console.print("[ok]Всё уже обработано — работать не над чем.[/ok]")
+        return 0
+
+    estimated_need = int(plan.pending_input_size * 0.6)
+    if free_bytes and free_bytes < estimated_need:
+        console.print(
+            f"[warn]Мало места:[/warn] свободно {human_size(free_bytes)}, "
+            f"ожидаемая потребность ~{human_size(estimated_need)}."
+        )
+
+    if not args.yes:
+        try:
+            if not confirm_start():
+                console.print("[muted]Отменено.[/muted]")
+                return 0
+        except KeyboardInterrupt:
+            return 0
+
+    if plan.stale_temp_files:
+        removed = cleanup_stale(plan.stale_temp_files)
+        console.print(f"[muted]Удалено недописанных файлов: {removed}[/muted]")
+
+    # ---- работа ----------------------------------------------------
+    run_log = RunLog()
+    run_log.write(f"Запуск {APP_NAME}: {config.profile_id}")
+    run_log.write(f"Источник: {config.input_dir}")
+    run_log.write(f"Назначение: {config.output_dir}")
+
+    reporter = (
+        PlainReporter(console, config, plan)
+        if plain
+        else Dashboard(console, config, plan)
+    )
+    runner = Runner(config, plan, reporter, journal, run_log, prober)
+    if not config.limit.unlimited:
+        reporter.limit_status = runner.gate.status
+
+    try:
+        elapsed = runner.run()
+    except KeyboardInterrupt:
+        console.print("\n[warn]Прервано пользователем.[/warn]")
+        elapsed = 0.0
+
+    utilisation = reporter.cpu.snapshot()
+    advice = ""
+    if utilisation.known and not args.jobs:
+        parallel_now = plan_parallelism(
+            memory_per_job_mb=config.preset.memory_per_job_mb,
+            cpu_per_job=config.preset.cpu_per_job,
+        )
+        memory_cap = max(1, parallel_now.memory_mb // max(
+            config.preset.memory_per_job_mb, 1
+        ))
+        proposed = suggest_jobs(
+            utilisation.average, config.jobs, parallel_now.cores, memory_cap
+        )
+        if proposed:
+            advice = (
+                f"[warn]Процессор загружен не полностью "
+                f"({utilisation.average:.0f}%).[/warn]\n"
+                f"[muted]Мелкое разрешение плохо распараллеливается внутри "
+                f"одного файла — помогает не увеличение потоков, а число "
+                f"одновременных задач.\nПопробуйте: [/muted]"
+                f"[value]--jobs {proposed}[/value]"
+                f"[muted] (сейчас {config.jobs}).[/muted]"
+            )
+            run_log.write(
+                f"Средняя загрузка ЦП {utilisation.average:.0f}%, "
+                f"совет: --jobs {proposed}"
+            )
+
+    render_report(console, plan, elapsed, run_log, utilisation, advice)
+    run_log.write("Завершено")
+
+    failed = sum(1 for task in plan.tasks if task.state.value == "failed")
+    return 1 if failed else 0
+
+
+def replace_runtime_flags(config, args):
+    """Флаги приоритета, задач и дорожек работают и вместе с мастером."""
+    from dataclasses import replace
+
+    from .planner import plan_parallelism
+
+    changes = {}
+    if args.nice:
+        changes["nice"] = args.nice
+    if args.idle_io:
+        changes["idle_io"] = True
+    if args.jobs:
+        # Потоки на задачу пересчитываются под новое число задач,
+        # иначе процессор окажется перегружен.
+        parallel = plan_parallelism(
+            memory_per_job_mb=config.preset.memory_per_job_mb,
+            cpu_per_job=config.preset.cpu_per_job,
+            jobs_override=max(1, args.jobs),
+        )
+        changes["jobs"] = parallel.jobs
+        changes["threads_per_job"] = parallel.threads_per_job
+    if _track_flags_given(args):
+        changes["track_policy"] = apply_track_flags(config.tracks, args)
+    return replace(config, **changes) if changes else config
+
+
+def show_dry_run(console, config, plan, prober) -> None:
+    """Что будет сделано с каждым файлом — без кодирования."""
+    from rich.markup import escape
+
+    from .worker import select_for
+
+    console.print(
+        f"[brand]Пробный прогон[/brand] · {config.preset.name} · "
+        f"файлов к обработке: {len(plan.pending)}"
+    )
+    if config.preset.supports_tracks:
+        console.print(f"[muted]Политика: {config.tracks.describe()}[/muted]")
+    for task in plan.pending:
+        console.print(f"\n[value]{escape(str(task.source))}[/value]")
+        console.print(f"  [muted]→ {escape(str(task.target))}[/muted]")
+        selection = select_for(config, prober, task.source)
+        if selection is None:
+            console.print("  [muted]дорожки заданы в самом пресете[/muted]")
+            continue
+        for line in selection.describe():
+            style = "warn" if line.startswith("!") else "muted"
+            console.print(f"  [{style}]{escape(line)}[/{style}]")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

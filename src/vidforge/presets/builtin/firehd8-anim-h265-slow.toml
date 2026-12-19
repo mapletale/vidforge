@@ -1,0 +1,50 @@
+# СГЕНЕРИРОВАНО dev/generate_presets.py — не редактируйте здесь.
+# Параметры кодека перенесены из bash-версии дословно и покрыты тестами.
+# Чтобы изменить рецепт под себя, скопируйте файл в
+# ~/.config/vidforge/presets/ — версия оттуда перекроет эту.
+
+id = "firehd8-anim-h265-slow"
+name = "Fire HD 8 · анимация · H.265 · медленно"
+description = """\
+Как firehd8-anim-h265, но пресет кодировщика slow: файл меньше процентов \
+на десять, кодирование заметно дольше. Для ночных прогонов."""
+
+engine = "handbrake"
+suffix = "FireHD8_Anim_H265_Slow"
+container = "mp4"
+memory_per_job_mb = 1200
+cpu_per_job = 4
+order = 105
+
+# Дорожки: режим субтитров и языки по умолчанию.
+# Флаги --subs, --audio-lang, --sub-lang перекрывают эти значения.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+
+[[pass]]
+label = "кодирование"
+args = [
+  "-i", "{input}",
+  "-o", "{output}",
+  "-O",
+  "--markers",
+  "--crop", "auto",
+  "--rate", "auto",
+  "--vfr",
+  "--maxWidth", "1280",
+  "--maxHeight", "720",
+  "{audio}",
+  "-E", "av_aac",
+  "--mixdown", "stereo",
+  "--drc", "2.0",
+  "-B", "160",
+  "{subtitles}",
+  "--encoder", "x265",
+  "--quality", "25",
+  "--encoder-preset", "slow",
+  "--encoder-profile", "main",
+  "--encoder-level", "4.1",
+  "--encopts", "ref=4:bframes=3:keyint=240:vbv-maxrate=2500:vbv-bufsize=5000:pools={threads}:frame-threads=1",
+  "--encoder-tune", "animation",
+]
