@@ -27,7 +27,6 @@ pipx install git+https://github.com/mapletale/vidforge.git
 `gh auth login` (настроит HTTPS), либо SSH-ключ на GitHub и тогда
 `pipx install git+ssh://git@github.com/mapletale/vidforge.git`.
 
-Конкретная версия: `pipx install git+https://github.com/mapletale/vidforge.git@v7.1.0`.
 Из локальной папки: `pipx install ./vidforge`.
 
 Обновление — `pipx upgrade vidforge`. Удаление — `pipx uninstall vidforge`.
