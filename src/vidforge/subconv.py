@@ -41,6 +41,8 @@ def make_styled_ass(
     style: SubtitleStyle,
 ) -> str | None:
     """Пишет перекрашенный ASS в out. Возвращает текст ошибки или None."""
+    if isinstance(item, Stream) and item.is_bitmap:
+        return "графические субтитры перекрасить нельзя — прожгутся как есть"
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return "нет ffmpeg — субтитры прожгутся без смены цвета"
@@ -53,8 +55,6 @@ def make_styled_ass(
         command += ["-i", str(item.path)]
         plain = item.path.suffix.lower() == ".srt"
     else:
-        if item.is_bitmap:
-            return "графические субтитры перекрасить нельзя — прожгутся как есть"
         command += ["-i", str(video), "-map", f"0:s:{item.position}"]
         plain = item.codec in _PLAIN_CODECS
     command += ["-c:s", "ass", str(out)]
