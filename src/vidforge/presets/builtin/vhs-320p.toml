@@ -1,0 +1,60 @@
+# Предельное сжатие: перенос двухпроходного ffmpeg-скрипта один в один.
+# Параметры кодека не изменены. Копируйте этот файл в
+# ~/.config/vidforge/presets/ и правьте — версия оттуда перекроет встроенную.
+
+id = "vhs-320p"
+name = "VHS 320p — предельное сжатие"
+description = """\
+libx265 80 кбит/с в два прохода, шумодав hqdn3d, звук моно AAC 32 кбит/с \
+при 24 кГц. Фильм ужимается примерно до 80 МБ на полтора часа. \
+Для архива и телефона; на большом экране картинка будет разваливаться."""
+
+engine = "ffmpeg"
+suffix = "VHS320"
+container = "mp4"
+
+# Кодирование в 320p лёгкое по памяти, поэтому задач можно запускать больше.
+# 320x180: у кадра всего три строки CTU, больше двух ядер
+# на задачу x265 занять не сможет — throughput даёт число задач.
+cpu_per_job = 2
+memory_per_job_mb = 700
+order = 50
+
+# Дорожки: одна звуковая дорожка (первая по --audio-lang, иначе дорожка
+# по умолчанию), текстовые субтитры дорожками.
+# Флаги --subs, --audio-lang, --sub-lang перекрывают эти значения.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+audio_limit = 1
+
+# Первый проход — только анализ, создаёт файл статистики.
+[[pass]]
+label = "анализ"
+analysis = true
+weight = 0.7
+args = [
+  "-i", "{input}",
+  "-map", "0:V:0",
+  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
+  "-x265-params", "pass=1:stats={passlog}:pools={threads}",
+  "-fps_mode", "cfr",
+  "-an", "-f", "null", "{null}",
+]
+
+# Второй проход — кодирование видео и звука.
+[[pass]]
+label = "кодирование"
+weight = 1.0
+args = [
+  "-i", "{input}",
+  "{maps}",
+  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
+  "-x265-params", "pass=2:stats={passlog}:pools={threads}",
+  "-fps_mode", "cfr",
+  "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-ar", "24000",
+  "-movflags", "+faststart",
+  "{output}",
+]

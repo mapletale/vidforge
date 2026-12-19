@@ -1,0 +1,48 @@
+# СГЕНЕРИРОВАНО dev/generate_presets.py — не редактируйте здесь.
+# Параметры кодека перенесены из bash-версии дословно и покрыты тестами.
+# Чтобы изменить рецепт под себя, скопируйте файл в
+# ~/.config/vidforge/presets/ — версия оттуда перекроет эту.
+
+id = "tv-film-h264"
+name = "ТВ 1080p · кино · H.264"
+description = """\
+1080p, звук копируется как есть (многоканальный остаётся многоканальным), \
+субтитры дорожками. Максимум совместимости с телевизорами и приставками."""
+
+engine = "handbrake"
+suffix = "TV_Film_H264"
+container = "mp4"
+memory_per_job_mb = 2500
+cpu_per_job = 4
+order = 200
+
+# Дорожки: режим субтитров и языки по умолчанию.
+# Флаги --subs, --audio-lang, --sub-lang перекрывают эти значения.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+
+[[pass]]
+label = "кодирование"
+args = [
+  "-i", "{input}",
+  "-o", "{output}",
+  "-O",
+  "--markers",
+  "--crop", "auto",
+  "--rate", "auto",
+  "--vfr",
+  "--maxWidth", "1920",
+  "--maxHeight", "1080",
+  "{audio}",
+  "-E", "copy",
+  "--audio-fallback", "av_aac",
+  "-B", "448",
+  "{subtitles}",
+  "--encoder", "x264",
+  "--quality", "24",
+  "--encoder-preset", "medium",
+  "--encoder-profile", "main",
+  "--encoder-level", "4.0",
+  "--encopts", "ref=4:bframes=3:keyint=240:vbv-maxrate=2500:vbv-bufsize=5000:threads={threads}",
+]

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vidforge"
+version = "7.1.0"
+description = "Пакетное перекодирование видеотеки для планшетов и ТВ (HandBrakeCLI / ffmpeg)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "rich>=13.0",
+    "questionary>=2.0",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[project.scripts]
+vidforge = "vidforge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["vidforge*"]
+
+[tool.setuptools.package-data]
+"vidforge.presets" = ["builtin/*.toml"]
+
+[tool.ruff]
+line-length = 88
+src = ["src", "."]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# src — чтобы тесты шли и без установки; корень — ради dev/recipes.py.
+pythonpath = ["src", "."]

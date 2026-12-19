@@ -1,0 +1,30 @@
+# Пример пресета на движке HandBrake — как шаблон для своих.
+# Встроенный настраиваемый профиль (устройство/кодек/скорость) живёт
+# в коде и работает независимо от этого файла.
+
+id = "hb-tv-1080p-h264"
+name = "HandBrake ТВ 1080p H.264"
+description = "Пример: тот же вызов HandBrakeCLI, но описанный файлом."
+
+engine = "handbrake"
+suffix = "TV1080"
+container = "mp4"
+memory_per_job_mb = 2500
+order = 299
+
+# {audio} и {subtitles} программа заменит на выбранные дорожки.
+subtitles = "soft"
+
+[[pass]]
+label = "кодирование"
+args = [
+  "-i", "{input}", "-o", "{output}", "-O",
+  "--crop", "auto", "--rate", "auto", "--vfr",
+  "--maxWidth", "1920", "--maxHeight", "1080",
+  "{audio}",
+  "-E", "copy", "--audio-fallback", "av_aac", "-B", "448",
+  "--encoder", "x264", "--quality", "22", "--encoder-preset", "medium",
+  "--encoder-profile", "high", "--encoder-level", "4.0",
+  "--encopts", "threads={threads}",
+  "{subtitles}",
+]
