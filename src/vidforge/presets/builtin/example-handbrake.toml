@@ -1,0 +1,30 @@
+# Example of a HandBrake engine preset, as a template for your own.
+# Copy it to ~/.config/vidforge/presets/, change the id and edit the args.
+# Built-in presets with the same id are overridden by your copy.
+
+id = "hb-tv-1080p-h264"
+name = "HandBrake TV 1080p H.264"
+description = "Example: the same HandBrakeCLI call, described in a file."
+
+engine = "handbrake"
+suffix = "TV1080"
+container = "mp4"
+memory_per_job_mb = 2500
+order = 299
+
+# The program replaces {audio} and {subtitles} with the selected tracks.
+subtitles = "soft"
+
+[[pass]]
+label = "encoding"
+args = [
+  "-i", "{input}", "-o", "{output}", "-O",
+  "--crop", "auto", "--rate", "auto", "--vfr",
+  "--maxWidth", "1920", "--maxHeight", "1080",
+  "{audio}",
+  "-E", "copy", "--audio-fallback", "av_aac", "-B", "448",
+  "--encoder", "x264", "--quality", "22", "--encoder-preset", "medium",
+  "--encoder-profile", "high", "--encoder-level", "4.0",
+  "--encopts", "threads={threads}",
+  "{subtitles}",
+]

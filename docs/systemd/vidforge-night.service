@@ -1,0 +1,23 @@
+# Night run: ~/.config/systemd/user/vidforge-night.service
+# Enable:  systemctl --user enable --now vidforge-night.timer
+# Change the folder path and the preset to your own.
+[Unit]
+Description=vidforge night re-encoding
+
+[Service]
+Type=oneshot
+# --plain is required: the live dashboard turns into garbage under systemd.
+# --until 07:00 keeps the morning free, --nice/--idle-io leave the machine to you.
+# %h/.local/bin is where pipx puts the vidforge command.
+ExecStart=%h/.local/bin/vidforge \
+    --input  /media/plex02/Movies \
+    --preset vhs-320p \
+    --audio-lang rus,eng \
+    --until  07:00 \
+    --batches 2 \
+    --nice 15 --idle-io \
+    --plain --yes
+# Stopping: current files are aborted and rolled back, originals stay intact,
+# unfinished work continues the next night.
+KillSignal=SIGINT
+TimeoutStopSec=2min

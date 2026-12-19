@@ -1,0 +1,60 @@
+# Maximum compression: a one-to-one port of the two-pass ffmpeg script.
+# Codec parameters are unchanged. Copy this file to
+# ~/.config/vidforge/presets/ and edit it: the copy there overrides the built-in one.
+
+id = "vhs-320p"
+name = "VHS 320p - maximum compression"
+description = """\
+libx265 80 kbit/s in two passes, hqdn3d denoise, mono AAC audio 32 kbit/s \
+at 24 kHz. A movie shrinks to about 80 MB per hour and a half. \
+For archiving and phones; on a big screen the picture falls apart."""
+
+engine = "ffmpeg"
+suffix = "VHS320"
+container = "mp4"
+
+# Encoding at 320p is light on memory, so more jobs can run.
+# 320x180: the frame has only three CTU rows, so x265 cannot use more than
+# two cores per job; throughput comes from the number of jobs.
+cpu_per_job = 2
+memory_per_job_mb = 700
+order = 50
+
+# Tracks: one audio track (the first matching --audio-lang, otherwise the
+# default track), text subtitles as tracks.
+# The --subs, --audio-lang, --sub-lang flags override these values.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+audio_limit = 1
+
+# The first pass is analysis only and creates the statistics file.
+[[pass]]
+label = "analysis"
+analysis = true
+weight = 0.7
+args = [
+  "-i", "{input}",
+  "-map", "0:V:0",
+  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
+  "-x265-params", "pass=1:stats={passlog}:pools={threads}",
+  "-fps_mode", "cfr",
+  "-an", "-f", "null", "{null}",
+]
+
+# The second pass encodes video and audio.
+[[pass]]
+label = "encoding"
+weight = 1.0
+args = [
+  "-i", "{input}",
+  "{maps}",
+  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
+  "-x265-params", "pass=2:stats={passlog}:pools={threads}",
+  "-fps_mode", "cfr",
+  "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-ar", "24000",
+  "-movflags", "+faststart",
+  "{output}",
+]

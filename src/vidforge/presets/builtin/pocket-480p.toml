@@ -1,0 +1,52 @@
+# A compromise between VHS 320p and a regular preset: watchable,
+# but the file is still tiny. Two passes, bitrate-limited.
+
+id = "pocket-480p"
+name = "Pocket 480p - very compact but watchable"
+description = """\
+libx265 300 kbit/s in two passes, stereo audio 64 kbit/s. \
+A 90-minute movie comes out at about 250 MB. A sensible minimum if \
+VHS 320p turned out too rough."""
+
+engine = "ffmpeg"
+suffix = "P480"
+container = "mp4"
+# 854x480 parallelises only slightly better than 320p.
+cpu_per_job = 2
+memory_per_job_mb = 900
+order = 60
+
+# Tracks: one audio track (the first matching --audio-lang, otherwise the
+# default track), text subtitles as tracks.
+# The --subs, --audio-lang, --sub-lang flags override these values.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+audio_limit = 1
+
+[[pass]]
+label = "analysis"
+analysis = true
+weight = 0.7
+args = [
+  "-i", "{input}",
+  "-map", "0:V:0",
+  "-vf", "scale=854:-2{burn}",
+  "-c:v", "libx265", "-b:v", "300k", "-preset", "slow",
+  "-x265-params", "pass=1:stats={passlog}:pools={threads}",
+  "-an", "-f", "null", "{null}",
+]
+
+[[pass]]
+label = "encoding"
+weight = 1.0
+args = [
+  "-i", "{input}",
+  "{maps}",
+  "-vf", "scale=854:-2{burn}",
+  "-c:v", "libx265", "-b:v", "300k", "-preset", "slow",
+  "-x265-params", "pass=2:stats={passlog}:pools={threads}",
+  "-c:a", "aac", "-b:a", "64k", "-ac", "2",
+  "-movflags", "+faststart",
+  "{output}",
+]

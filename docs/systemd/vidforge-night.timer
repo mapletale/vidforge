@@ -1,0 +1,10 @@
+# ~/.config/systemd/user/vidforge-night.timer
+[Unit]
+Description=Run vidforge every night
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

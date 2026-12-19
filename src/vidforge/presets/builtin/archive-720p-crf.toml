@@ -1,0 +1,36 @@
+# Single-pass encoding by quality rather than bitrate.
+# Faster than two-pass and usually better at the same size,
+# but the final file size is not known in advance.
+
+id = "archive-720p-crf"
+name = "Archive 720p - by quality (CRF), single pass"
+description = """\
+libx265 CRF 28, stereo audio 96 kbit/s. The file size is not fixed in advance: \
+complex scenes get more bitrate, simple ones less."""
+
+engine = "ffmpeg"
+suffix = "A720"
+container = "mp4"
+# 720p single pass: three cores per job.
+cpu_per_job = 3
+memory_per_job_mb = 1200
+order = 70
+
+# Tracks: all audio tracks, text subtitles as tracks.
+# The --subs, --audio-lang, --sub-lang flags override these values.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+
+[[pass]]
+label = "encoding"
+args = [
+  "-i", "{input}",
+  "{maps}",
+  "-vf", "scale=-2:720{burn}",
+  "-c:v", "libx265", "-crf", "28", "-preset", "medium",
+  "-x265-params", "pools={threads}",
+  "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+  "-movflags", "+faststart",
+  "{output}",
+]
