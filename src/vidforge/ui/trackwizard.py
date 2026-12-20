@@ -1,9 +1,10 @@
 """Track selection wizard based on the real files.
 
-Takes one or two episodes from the folder, shows their audio and subtitles
-(language, format, text or bitmap) and lets you pick from a list.
-The choice is remembered as a sample (`TrackPick`), and the same track
-is looked up in the other files.
+Probes a handful of files from the folder, shows the one with the most
+tracks (audio, subtitles, text or bitmap) and lets you pick from a list.
+With everything ticked each file keeps all of its own tracks; otherwise the
+choice is remembered as a sample (`TrackPick`), and the same track is looked
+up in the other files.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ _PREFERRED_FONTS = (
     "DejaVu Sans", "Liberation Sans", "Arial", "Noto Sans", "Roboto",
     "Open Sans", "PT Sans", "Ubuntu", "Verdana", "FreeSans",
 )
-_SAMPLE_FILES = 2
+#: How many files to probe when looking for the sample to show.
+_PROBE_FILES = 12
 
 
 def installed_fonts() -> list[str]:
@@ -66,6 +68,27 @@ def _signature(tracks: SourceTracks) -> tuple:
         tuple((s.language, s.codec) for s in tracks.audio),
         tuple((s.language, s.codec, s.looks_forced) for s in tracks.subtitles),
     )
+
+
+def _spread(items: list, count: int) -> list:
+    """Up to `count` items evenly spread over the list, first and last included."""
+    if len(items) <= count:
+        return list(items)
+    step = (len(items) - 1) / (count - 1)
+    return [items[round(i * step)] for i in range(count)]
+
+
+def _richness(sample: tuple[Path, SourceTracks, list[ExternalSubtitle]]) -> tuple:
+    video, tracks, external = sample
+    total = len(tracks.audio) + len(tracks.subtitles) + len(external)
+    return (total, video.suffix.lower() == ".mkv")
+
+
+def pick_sample(
+    samples: list[tuple[Path, SourceTracks, list[ExternalSubtitle]]],
+) -> tuple[Path, SourceTracks, list[ExternalSubtitle]]:
+    """The file with the most tracks; MKV wins a tie, then folder order."""
+    return max(samples, key=_richness)
 
 
 def show_tracks(
@@ -182,6 +205,43 @@ def ask_style(ask, style_q) -> SubtitleStyle | None:
     return SubtitleStyle(color=colour, font=font, size=size)
 
 
+def all_tracks_policy(base: TrackPolicy) -> TrackPolicy:
+    """Every audio and subtitle track of each file, nothing is analysed.
+
+    Burning presets still burn: that is what they are for. Everything else
+    gets every subtitle track as a track.
+    """
+    burns = base.subtitles in (SubtitleMode.BURN, SubtitleMode.FORCED)
+    return TrackPolicy(
+        subtitles=base.subtitles if burns else SubtitleMode.SOFT,
+        subtitle_languages=base.subtitle_languages if burns else (),
+        style=base.style if burns else None,
+        external_subtitles=base.external_subtitles,
+        drop_commentary=False,
+    )
+
+
+def ask_all_tracks(preset: Preset, ask, style_q) -> bool:
+    """First question about tracks: all of them, or pick them from a file."""
+    burns = preset.tracks.subtitles in (SubtitleMode.BURN, SubtitleMode.FORCED)
+    everything = (
+        "All tracks: every audio track; subtitles burned as the preset says"
+        if burns
+        else "All tracks: every audio and subtitle track of each file"
+    )
+    return ask(
+        questionary.select(
+            "Tracks:",
+            choices=[
+                Choice(everything, True),
+                Choice("Selected tracks: look at the files and choose", False),
+            ],
+            default=True,
+            style=style_q,
+        )
+    )
+
+
 def ask_tracks_from_files(
     console: Console, preset: Preset, input_dir: Path, ask, style_q
 ) -> TrackPolicy | None:
@@ -191,21 +251,24 @@ def ask_tracks_from_files(
         console.print("[warn]No ffprobe: tracks will be chosen by language.[/warn]")
         return None
     samples = []
-    for video in find_videos(input_dir)[:_SAMPLE_FILES]:
+    for video in _spread(find_videos(input_dir), _PROBE_FILES):
         tracks = prober.tracks(video)
         if tracks is not None:
             samples.append((video, tracks, find_external_subtitles(video)))
     if not samples:
         return None
 
-    video, tracks, external = samples[0]
+    video, tracks, external = pick_sample(samples)
     console.print()
     show_tracks(console, video, tracks, external)
-    if len(samples) > 1 and _signature(samples[1][1]) != _signature(tracks):
+    differing = sum(1 for s in samples if _signature(s[1]) != _signature(tracks))
+    if differing:
         console.print(
-            f'[warn]"{escape(samples[1][0].name)}" has different tracks[/warn]: '
-            "[muted]a similar track (same language and kind) will be picked in "
-            "each file, and --dry-run shows what is missing.[/muted]"
+            f"[warn]{differing} of {len(samples)} checked files have different "
+            "tracks.[/warn] [muted]Leave everything ticked and each file keeps "
+            "all of its own tracks. If you untick something, the closest match "
+            "(same language and kind) is picked in each file, and --dry-run "
+            "shows what is missing.[/muted]"
         )
 
     base = preset.tracks
@@ -234,9 +297,16 @@ def ask_tracks_from_files(
     # ---- subtitles ----------------------------------------------------
     subtitle_items: list[Stream | ExternalSubtitle] = [*tracks.subtitles, *external]
     if not subtitle_items:
-        console.print("[muted]The file has no subtitles.[/muted]")
+        # Not a reason to drop subtitles everywhere: other files keep theirs.
+        console.print(
+            "[muted]This file has no subtitles; other files are handled as the "
+            f"preset says: {base.subtitles.title}.[/muted]"
+        )
         return TrackPolicy(
-            subtitles=SubtitleMode.NONE,
+            subtitles=base.subtitles,
+            subtitle_languages=base.subtitle_languages,
+            external_subtitles=base.external_subtitles,
+            style=base.style,
             audio_picks=audio_picks,
             drop_commentary=False if keep_all_audio else base.drop_commentary,
             audio_limit=0 if audio_picks else base.audio_limit,

@@ -23,7 +23,12 @@ from ..presets.registry import Registry
 from ..tracks import SubtitleMode, TrackPolicy, parse_languages
 from ..utils import expand_user_path, human_size
 from .theme import BANNER
-from .trackwizard import ask_style, ask_tracks_from_files
+from .trackwizard import (
+    all_tracks_policy,
+    ask_all_tracks,
+    ask_style,
+    ask_tracks_from_files,
+)
 
 QUESTION_STYLE = questionary.Style(
     [
@@ -335,9 +340,12 @@ def build_config(console: Console, registry: Registry) -> EncodeConfig:
     preset = ask_profile(registry)
     tracks = preset.tracks
     if preset.supports_tracks:
-        tracks = ask_tracks_from_files(
-            console, preset, input_dir, _ask, QUESTION_STYLE
-        ) or ask_tracks(preset)
+        if ask_all_tracks(preset, _ask, QUESTION_STYLE):
+            tracks = all_tracks_policy(preset.tracks)
+        else:
+            tracks = ask_tracks_from_files(
+                console, preset, input_dir, _ask, QUESTION_STYLE
+            ) or ask_tracks(preset)
     save_mode = ask_save_mode(console)
     limit = ask_limit(console)
 
