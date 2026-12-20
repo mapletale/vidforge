@@ -205,6 +205,43 @@ def ask_style(ask, style_q) -> SubtitleStyle | None:
     return SubtitleStyle(color=colour, font=font, size=size)
 
 
+def all_tracks_policy(base: TrackPolicy) -> TrackPolicy:
+    """Every audio and subtitle track of each file, nothing is analysed.
+
+    Burning presets still burn: that is what they are for. Everything else
+    gets every subtitle track as a track.
+    """
+    burns = base.subtitles in (SubtitleMode.BURN, SubtitleMode.FORCED)
+    return TrackPolicy(
+        subtitles=base.subtitles if burns else SubtitleMode.SOFT,
+        subtitle_languages=base.subtitle_languages if burns else (),
+        style=base.style if burns else None,
+        external_subtitles=base.external_subtitles,
+        drop_commentary=False,
+    )
+
+
+def ask_all_tracks(preset: Preset, ask, style_q) -> bool:
+    """First question about tracks: all of them, or pick them from a file."""
+    burns = preset.tracks.subtitles in (SubtitleMode.BURN, SubtitleMode.FORCED)
+    everything = (
+        "All tracks: every audio track; subtitles burned as the preset says"
+        if burns
+        else "All tracks: every audio and subtitle track of each file"
+    )
+    return ask(
+        questionary.select(
+            "Tracks:",
+            choices=[
+                Choice(everything, True),
+                Choice("Selected tracks: look at the files and choose", False),
+            ],
+            default=True,
+            style=style_q,
+        )
+    )
+
+
 def ask_tracks_from_files(
     console: Console, preset: Preset, input_dir: Path, ask, style_q
 ) -> TrackPolicy | None:

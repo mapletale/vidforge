@@ -61,3 +61,22 @@ def test_sample_without_subtitles_keeps_them_for_other_files(
     assert policy.subtitles is SubtitleMode.SOFT
     assert not policy.audio_picks and not policy.subtitle_picks
     assert not policy.drop_commentary
+
+
+def test_all_tracks_keeps_every_track_without_touching_codecs() -> None:
+    registry = load_registry([BUILTIN_DIR])
+    for preset_id in ("firehd8-film-h265", "firehd8-anim-h265", "vhs-320p"):
+        preset = registry.get(preset_id)
+        policy = trackwizard.all_tracks_policy(preset.tracks)
+        assert policy.subtitles is SubtitleMode.SOFT
+        assert policy.audio_limit == 0 and not policy.drop_commentary
+        assert not policy.audio_languages and not policy.subtitle_languages
+        assert not policy.audio_picks and not policy.subtitle_picks
+
+
+def test_all_tracks_on_a_burn_preset_still_burns() -> None:
+    preset = load_registry([BUILTIN_DIR]).get("firehd8-film-h265-burn")
+    policy = trackwizard.all_tracks_policy(preset.tracks)
+    assert policy.subtitles is SubtitleMode.BURN
+    assert policy.style == preset.tracks.style
+    assert policy.audio_limit == 0

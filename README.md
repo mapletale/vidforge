@@ -57,7 +57,14 @@ way.
 
 ## Tracks and subtitles
 
-**In the wizard**, after you pick a preset, the program probes up to a
+**In the wizard**, after you pick a preset, the first question is
+"All tracks" or "Selected tracks". All tracks (the default) takes every
+audio track and every subtitle track of each file, with nothing analysed;
+the preset's picture and sound settings stay as they are, and burning
+presets still burn. Bitmap PGS/VobSub cannot be stored in MP4 and are
+skipped with a warning.
+
+With "Selected tracks" the program probes up to a
 dozen files spread over the folder and shows the tracks of the richest one
 (the most tracks, MKV first): language, format and the kind of subtitles,
 text (SRT, ASS, external files) or bitmap (PGS, VobSub). All audio tracks
@@ -272,6 +279,9 @@ vidforge -i /media/plex02/Movies -p archive-mkv-h265 --dry-run
 ```
 
 ## What's new in 7.3.1
+
+- The wizard first asks "All tracks" or "Selected tracks"; the file
+  analysis runs only for "Selected tracks".
 
 - The track wizard shows the file with the most tracks instead of the
   first one, and no longer turns subtitles off for every file when that
