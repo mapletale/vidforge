@@ -16,11 +16,13 @@ from pathlib import Path
 from ..tracks import SPLICE_PLACEHOLDERS, TrackPolicy
 
 #: Placeholders allowed in preset arguments.
-#: {audio}, {subtitles} and {maps} stand as a separate argument and
-#: expand into several; {burn} is appended to the -vf chain.
+#: {audio}, {subtitles}, {inputs} and {maps} stand as a separate argument and
+#: expand into several; {burn} is appended to the -vf chain. {inputs} adds
+#: external subtitle files as extra ffmpeg inputs, so it goes right after
+#: "-i {input}", before any output option.
 PLACEHOLDERS = frozenset(
     {"input", "output", "passlog", "workdir", "threads", "null",
-     "audio", "subtitles", "maps", "burn"}
+     "audio", "subtitles", "inputs", "maps", "burn"}
 )
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
@@ -90,6 +92,20 @@ class Preset:
             for spec in self.passes
             for arg in spec.args
         )
+
+    @property
+    def copies_audio(self) -> bool:
+        """An ffmpeg template that copies audio as is (-c:a copy)."""
+        return any(
+            first in ("-c:a", "-acodec") and second == "copy"
+            for spec in self.passes
+            for first, second in zip(spec.args, spec.args[1:], strict=False)
+        )
+
+    @property
+    def takes_inputs(self) -> bool:
+        """The template has {inputs}: external subtitles can become tracks."""
+        return any("{inputs}" in spec.args for spec in self.passes)
 
     @property
     def multipass(self) -> bool:

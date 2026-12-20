@@ -60,7 +60,10 @@ way.
 **In the wizard**, after you pick a preset, the program opens one or two
 episodes from the folder and shows their real tracks: language, format and
 the kind of subtitles, text (SRT, ASS, external files) or bitmap (PGS,
-VobSub). Audio tracks are ticked, subtitles are picked from a list. For
+VobSub). All audio tracks and all subtitles are ticked. Leave everything
+ticked and each file keeps every track of its own, which is what you want
+for a folder of different movies; untick something and the chosen tracks
+are looked up in each file instead. For
 burning text subtitles it then asks for the colour (yellow by default), a
 font installed on the system and the size. The same track is taken in the
 other episodes: same language, format and title.
@@ -70,8 +73,9 @@ or given another font. If you want yellow text, put an `.srt` next to the
 video (`Episode.rus.srt`) and it will be found automatically. `.srt` files
 in a legacy cp1251 encoding are read without manual conversion.
 
-**From the command line**, all audio tracks except commentary and all
-subtitles as tracks are taken by default. Flags change that:
+**From the command line**, every audio track (commentary included) and
+every subtitle track are taken by default, separately for each file.
+Flags change that (`--drop-commentary` drops director's commentary):
 
 ```bash
 # Russian audio first, English second; Russian subtitles as a track
@@ -120,6 +124,8 @@ preset file.
   > VHS 320p - maximum compression              [ffmpeg, 2 passes]
     Pocket 480p - very compact but watchable    [ffmpeg, 2 passes]
     Archive 720p - by quality (CRF)             [ffmpeg]
+    Archive MKV - H.265, all tracks as is       [ffmpeg]
+    Archive MP4 - H.265, all audio and text subtitles  [ffmpeg]
     Fire HD 8 · animation · H.265               [handbrake]
     Fire HD 8 · film · H.265                    [handbrake]
     TV 1080p · film · H.264                     [handbrake]
@@ -242,6 +248,37 @@ The tests cover the places where data is easiest to lose: planning
 building the codec command (`tests/test_handbrake.py`), preset parsing and
 limit logic (`tests/test_presets.py`), track selection
 (`tests/test_tracks.py`).
+
+## Archive presets
+
+`archive-mkv-h265` and `archive-mp4-h265` keep the original resolution and
+re-encode only the picture (libx265 CRF 22, 10-bit). Everything else stays
+as in the source:
+
+| | MKV | MP4 |
+| --- | --- | --- |
+| Audio | every track copied | every track copied; TrueHD becomes E-AC-3 640k (AAC above 5.1), PCM becomes FLAC |
+| Embedded subtitles | every track copied, PGS/VobSub included | text tracks as MP4 text; PGS/VobSub cannot be stored in MP4 and are skipped with a warning |
+| External `.srt`/`.ass` | added as tracks (cp1251 becomes UTF-8) | added as tracks |
+| Chapters, metadata | kept | kept |
+| Fonts attached to the source | kept | not supported by MP4 |
+
+For Blu-ray rips with PGS subtitles pick MKV. `--dry-run` shows which
+tracks are copied, re-encoded or skipped for each file.
+
+```bash
+vidforge -i /media/plex02/Movies -p archive-mkv-h265 --dry-run
+```
+
+## What's new in 7.3
+
+- Archive presets `archive-mkv-h265` and `archive-mp4-h265`: H.265 at the
+  original resolution with every track carried over.
+- Every track is now the default: commentary is no longer dropped unless
+  you ask for it (`--drop-commentary`, preset field `drop_commentary`).
+- The wizard ticks every track; with everything ticked each file keeps all
+  of its own tracks, even when files differ.
+- ffmpeg presets can embed external `.srt`/`.ass` as tracks (`{inputs}`).
 
 ## What's new in 7.2
 

@@ -95,18 +95,19 @@ def test_ffprobe_json_is_parsed() -> None:
 # ----------------------------------------------------------------- audio
 
 
-def test_all_audio_without_commentary_by_default() -> None:
+def test_every_audio_track_by_default() -> None:
     picked = select_tracks(TrackPolicy(), FILM).audio
+    assert [s.position for s in picked] == [0, 1, 2]
+
+
+def test_commentary_dropped_on_request() -> None:
+    picked = select_tracks(TrackPolicy(drop_commentary=True), FILM).audio
     assert [s.position for s in picked] == [0, 1]
 
 
-def test_commentary_kept_on_request() -> None:
-    picked = select_tracks(TrackPolicy(drop_commentary=False), FILM).audio
-    assert len(picked) == 3
-
-
 def test_audio_language_order_is_respected() -> None:
-    picked = select_tracks(TrackPolicy(audio_languages=("rus", "eng")), FILM).audio
+    policy = TrackPolicy(audio_languages=("rus", "eng"), drop_commentary=True)
+    picked = select_tracks(policy, FILM).audio
     assert [s.language for s in picked] == ["rus", "eng"]
 
 
@@ -237,7 +238,8 @@ def test_ffmpeg_maps_chosen_streams(tmp_path: Path) -> None:
     splices, burn = render_ffmpeg(selection, tmp_path / "f.mkv", tmp_path)
     assert splices["{maps}"] == [
         "-map", "0:V:0", "-map", "0:a:1",
-        "-map", "0:s:0", "-map", "0:s:1", "-c:s", "mov_text",
+        "-map", "0:s:0", "-map", "0:s:1",
+        "-c:s:0", "mov_text", "-c:s:1", "mov_text",
     ]
     assert burn == ""
 
@@ -525,3 +527,119 @@ def test_graphic_subtitles_are_not_restyled(tmp_path: Path) -> None:
         pgs, tmp_path / "video.mkv", tmp_path / "x.ass", SubtitleStyle()
     )
     assert problem and "graphic subtitles" in problem
+
+
+# ------------------------------------------------------ archive presets
+
+
+def _archive(preset_id: str):
+    return load_registry([BUILTIN_DIR]).get(preset_id)
+
+
+def test_archive_presets_load_and_take_everything() -> None:
+    mkv, mp4 = _archive("archive-mkv-h265"), _archive("archive-mp4-h265")
+    for preset in (mkv, mp4):
+        assert preset.copies_audio and preset.takes_inputs
+        assert preset.tracks == TrackPolicy()
+    assert mkv.container == "mkv" and mp4.container == "mp4"
+    assert mkv.output_name("Movie", True) == "Movie_AMKV.mkv"
+
+
+def test_mkv_keeps_every_track_as_is(tmp_path: Path) -> None:
+    selection = select_tracks(TrackPolicy(), FILM, container="mkv")
+    splices, _ = render_ffmpeg(
+        selection, tmp_path / "f.mkv", tmp_path, "mkv",
+        copy_audio=True, extra_inputs=True,
+    )
+    assert splices["{inputs}"] == []
+    assert splices["{maps}"] == [
+        "-map", "0:V:0", "-map", "0:a:0", "-map", "0:a:1", "-map", "0:a:2",
+        "-map", "0:s:0", "-map", "0:s:1", "-map", "0:s:2",
+        "-map", "0:t?",
+        "-c:s:0", "copy", "-c:s:1", "copy", "-c:s:2", "copy",
+    ]
+    assert not selection.notes
+
+
+def test_mp4_reencodes_only_audio_it_cannot_hold(tmp_path: Path) -> None:
+    source = SourceTracks(audio=(
+        Stream(0, "audio", "truehd", "eng", channels=8),
+        Stream(1, "audio", "ac3", "rus", channels=6),
+        Stream(2, "audio", "pcm_s16le", "jpn", channels=2),
+        Stream(3, "audio", "vorbis", "ger", channels=2),
+    ))
+    selection = select_tracks(TrackPolicy(subtitles=SubtitleMode.NONE), source)
+    splices, _ = render_ffmpeg(
+        selection, tmp_path / "f.mkv", tmp_path, "mp4", copy_audio=True
+    )
+    maps = splices["{maps}"]
+    assert maps[maps.index("-c:a:0") + 1] == "aac"
+    assert maps[maps.index("-b:a:0") + 1] == "512k"
+    assert "-c:a:1" not in maps
+    assert maps[maps.index("-c:a:2") + 1] == "flac"
+    assert maps[maps.index("-c:a:3") + 1] == "eac3"
+    assert any("re-encoded" in note for note in selection.notes)
+
+
+def test_mp4_without_copy_leaves_audio_to_the_preset(tmp_path: Path) -> None:
+    source = SourceTracks(audio=(Stream(0, "audio", "truehd", "eng", channels=8),))
+    selection = select_tracks(TrackPolicy(subtitles=SubtitleMode.NONE), source)
+    splices, _ = render_ffmpeg(selection, tmp_path / "f.mkv", tmp_path, "mp4")
+    assert splices["{maps}"] == ["-map", "0:V:0", "-map", "0:a:0"]
+
+
+def test_mp4_skips_bitmap_subtitles_with_a_hint(tmp_path: Path) -> None:
+    selection = select_tracks(TrackPolicy(), FILM, container="mp4")
+    assert [s.position for s in selection.subtitles] == [0, 1]
+    assert any("archive-mkv-h265" in note for note in selection.notes)
+
+
+def test_external_subtitles_become_tracks(tmp_path: Path) -> None:
+    video = tmp_path / "Movie.mkv"
+    video.write_bytes(b"")
+    srt = "1\n00:00:01,000 --> 00:00:02,000\nПривет\n"
+    (tmp_path / "Movie.rus.srt").write_bytes(srt.encode("cp1251"))
+    (tmp_path / "Movie.eng.forced.ass").write_text("[Script Info]\n", encoding="utf-8")
+    links = tmp_path / "links"
+    links.mkdir()
+    external = find_external_subtitles(video)
+    selection = select_tracks(
+        TrackPolicy(), SourceTracks(subtitles=(sub(0, "eng"),)), external, "mkv"
+    )
+    splices, _ = render_ffmpeg(
+        selection, video, links, "mkv", copy_audio=True, extra_inputs=True
+    )
+    inputs = splices["{inputs}"]
+    assert inputs.count("-i") == 2
+    # Only the cp1251 .srt gets a charset hint, right before its own -i.
+    hint = inputs.index("-sub_charenc")
+    assert inputs[hint + 1 : hint + 3] == ["CP1251", "-i"]
+    assert inputs[hint + 3].endswith(".srt") and inputs.count("-sub_charenc") == 1
+    maps = splices["{maps}"]
+    assert "1:s:0" in maps and "2:s:0" in maps
+    srt_out = 1 + [e.format for e in selection.external].index("srt")
+    ass_out = 1 + [e.format for e in selection.external].index("ssa")
+    assert maps[maps.index(f"-c:s:{srt_out}") + 1] == "srt"
+    assert maps[maps.index(f"-c:s:{ass_out}") + 1] == "ass"
+    assert maps[maps.index(f"-disposition:s:{ass_out}") + 1] == "forced"
+    assert "language=rus" in maps
+    assert not selection.notes
+
+
+def test_external_subtitles_need_inputs_placeholder(tmp_path: Path) -> None:
+    video = tmp_path / "Movie.mkv"
+    video.write_bytes(b"")
+    (tmp_path / "Movie.rus.srt").write_text("", encoding="utf-8")
+    selection = select_tracks(
+        TrackPolicy(), SourceTracks(), find_external_subtitles(video), "mp4"
+    )
+    splices, _ = render_ffmpeg(selection, video, tmp_path, "mp4")
+    assert splices["{inputs}"] == []
+    assert any("does not embed" in note for note in selection.notes)
+
+
+def test_drop_commentary_flag() -> None:
+    policy = apply_track_flags(TrackPolicy(), _args("--drop-commentary"))
+    assert policy.drop_commentary
+    with pytest.raises(SystemExit):
+        _args("--drop-commentary", "--keep-commentary")

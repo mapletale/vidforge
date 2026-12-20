@@ -9,7 +9,8 @@ The choice is made up front from ffprobe, so it can be shown in
 `--dry-run` before anything starts encoding. The choice is then
 turned into arguments for the specific engine (`render_handbrake`,
 `render_ffmpeg`), which take the place of
-`{audio}`, `{subtitles}`, `{maps}` and `{burn}` in the preset template.
+`{audio}`, `{subtitles}`, `{inputs}`, `{maps}` and `{burn}` in the preset
+template.
 """
 
 from __future__ import annotations
@@ -496,7 +497,9 @@ class TrackPolicy:
     audio_languages: tuple[str, ...] = ()
     subtitle_languages: tuple[str, ...] = ()
     subtitles: SubtitleMode = SubtitleMode.SOFT
-    drop_commentary: bool = True
+    #: Commentary tracks are kept unless asked otherwise: by default every
+    #: track of every file is carried over.
+    drop_commentary: bool = False
     external_subtitles: bool = True
     #: How many audio tracks to keep, 0 means no limit.
     audio_limit: int = 0
@@ -523,8 +526,8 @@ class TrackPolicy:
             if self.subtitles is SubtitleMode.BURN and self.style:
                 subs += f", style: {self.style.describe()}"
         text = f"audio: {audio}; subtitles: {subs}"
-        if not self.drop_commentary:
-            text += "; with commentary"
+        if self.drop_commentary:
+            text += "; without commentary"
         return text
 
 
@@ -698,7 +701,8 @@ def select_tracks(
             if bitmap:
                 selection.notes.append(
                     f"{len(bitmap)} PGS/VobSub track(s) do not fit into MP4 "
-                    "and were skipped: burn them (--subs burn) or choose MKV"
+                    "and were skipped: burn them (--subs burn) or use an MKV "
+                    "preset (archive-mkv-h265)"
                 )
             internal = [s for s in internal if not s.is_bitmap]
         selection.subtitles = internal
@@ -730,7 +734,7 @@ def select_tracks(
 # ----------------------------------------------------- engine arguments
 
 #: Placeholders that expand into several arguments.
-SPLICE_PLACEHOLDERS = frozenset({"{audio}", "{subtitles}", "{maps}"})
+SPLICE_PLACEHOLDERS = frozenset({"{audio}", "{subtitles}", "{maps}", "{inputs}"})
 
 
 def _safe_link(
@@ -822,6 +826,45 @@ _TEXT_SUBTITLE_CODECS = frozenset(
     {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 )
 
+#: Audio codecs that can be copied into MP4 as they are.
+MP4_AUDIO_COPY_CODECS = frozenset(
+    {"aac", "ac3", "eac3", "mp3", "alac", "flac", "opus", "dts"}
+)
+
+
+def _mp4_audio_fallback(stream: Stream, index: int) -> list[str]:
+    """Encoder for an audio track that cannot be copied into MP4.
+
+    PCM becomes FLAC (lossless, much smaller). Everything else (TrueHD,
+    Vorbis, ...) becomes E-AC-3 640k, or AAC when there are more than six
+    channels, since the E-AC-3 encoder stops at 5.1.
+    """
+    if stream.codec.startswith("pcm_"):
+        return [f"-c:a:{index}", "flac"]
+    if stream.channels <= 6:
+        return [f"-c:a:{index}", "eac3", f"-b:a:{index}", "640k"]
+    return [f"-c:a:{index}", "aac", f"-b:a:{index}", f"{64 * stream.channels}k"]
+
+
+def _subtitle_codec(codec: str, container: str) -> str:
+    if container == "mp4":
+        return "mov_text"
+    # MKV cannot hold MP4 timed text; everything else is copied as is.
+    return "srt" if codec == "mov_text" else "copy"
+
+
+def text_encoding(path: Path) -> str | None:
+    """None for UTF-8, otherwise the guess for a Cyrillic text file."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        raw.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        return "CP1251"
+
 
 def _filter_escape(path: str) -> str:
     """Escaping a value for an ffmpeg filter (two levels)."""
@@ -838,15 +881,37 @@ def render_ffmpeg(
     source: Path,
     linkdir: Path,
     container: str = "mp4",
+    copy_audio: bool = False,
+    extra_inputs: bool = False,
 ) -> tuple[dict[str, list[str]], str]:
-    """Returns the expansions for {maps} and the string for {burn}."""
+    """Returns the expansions for {inputs} and {maps}, and the string for {burn}.
+
+    copy_audio: the preset copies audio (-c:a copy); tracks MP4 cannot hold
+    get their own encoder. extra_inputs: the preset has {inputs}, so external
+    subtitle files can be added as tracks.
+    """
     if selection.unknown:
         # Without ffprobe no maps are set: ffmpeg picks the stream itself.
-        return {"{maps}": []}, ""
+        return {"{inputs}": [], "{maps}": []}, ""
 
+    inputs: list[str] = []
     maps = ["-map", "0:V:0"]
-    for stream in selection.audio:
+    codecs: list[str] = []
+    reencoded: list[str] = []
+    for index, stream in enumerate(selection.audio):
         maps += ["-map", f"0:a:{stream.position}"]
+        if (
+            copy_audio
+            and container == "mp4"
+            and stream.codec not in MP4_AUDIO_COPY_CODECS
+        ):
+            codecs += _mp4_audio_fallback(stream, index)
+            reencoded.append(f"#{stream.handbrake_number} {stream.codec}")
+    if reencoded:
+        selection.notes.append(
+            f"audio {', '.join(reencoded)} cannot be copied into MP4 "
+            "and is re-encoded"
+        )
 
     burn = ""
     mode = selection.mode
@@ -860,15 +925,36 @@ def render_ffmpeg(
             selection.notes.append(
                 f"ffmpeg: {dropped} subtitle track(s) cannot be put into {container}"
             )
+        out = 0
         for stream in usable:
             maps += ["-map", f"0:s:{stream.position}"]
-        if usable:
-            maps += ["-c:s", "mov_text" if container == "mp4" else "copy"]
-        if selection.external:
+            codecs += [f"-c:s:{out}", _subtitle_codec(stream.codec, container)]
+            out += 1
+        if selection.external and not extra_inputs:
             selection.notes.append(
-                "the ffmpeg preset does not embed external .srt/.ass as a track "
+                "this ffmpeg preset does not embed external .srt/.ass as a track "
                 "(burning works: --subs burn)"
             )
+        elif selection.external:
+            for number, item in enumerate(selection.external, start=1):
+                link = _safe_link(item.path, linkdir, f"external{number}")
+                encoding = text_encoding(item.path)
+                if encoding:
+                    inputs += ["-sub_charenc", encoding]
+                inputs += ["-i", str(link)]
+                maps += ["-map", f"{number}:s:0"]
+                if container == "mp4":
+                    codec = "mov_text"
+                else:
+                    # Re-encoded rather than copied, so cp1251 becomes UTF-8.
+                    codec = "srt" if item.format == "srt" else "ass"
+                codecs += [
+                    f"-c:s:{out}", codec,
+                    f"-metadata:s:s:{out}", f"language={item.language}",
+                ]
+                if item.forced:
+                    codecs += [f"-disposition:s:{out}", "forced"]
+                out += 1
     elif mode is SubtitleMode.FORCED:
         selection.notes.append(
             "ffmpeg cannot search for forced captions: subtitles are not carried over"
@@ -891,4 +977,7 @@ def render_ffmpeg(
                     f",subtitles=filename={_filter_escape(str(link or source))}"
                     f":si={chosen.position}"
                 )
-    return {"{maps}": maps}, burn
+    if container == "mkv":
+        # Fonts attached to the source, which styled ASS subtitles rely on.
+        maps += ["-map", "0:t?"]
+    return {"{inputs}": inputs, "{maps}": maps + codecs}, burn

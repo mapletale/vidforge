@@ -158,7 +158,12 @@ class Transcoder:
                 apply_style(selection, config, task.source, linkdir)
                 if config.preset.engine is Engine.FFMPEG:
                     splices, burn = render_ffmpeg(
-                        selection, task.source, linkdir, config.preset.container
+                        selection,
+                        task.source,
+                        linkdir,
+                        config.preset.container,
+                        copy_audio=config.preset.copies_audio,
+                        extra_inputs=config.preset.takes_inputs,
                     )
                 else:
                     splices = render_handbrake(selection, linkdir)

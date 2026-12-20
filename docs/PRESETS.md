@@ -62,11 +62,16 @@ args = ["-i", "{input}", "-x265-params", "pass=2:stats={passlog}", "{output}"]
 | `{null}` | `/dev/null` |
 | `{audio}` | selected audio tracks (HandBrake), as a separate argument |
 | `{subtitles}` | selected subtitles (HandBrake), as a separate argument |
-| `{maps}` | `-map` for video, audio and subtitles (ffmpeg), as a separate argument |
+| `{inputs}` | external subtitle files as extra `-i` inputs (ffmpeg), right after `"-i", "{input}"` |
+| `{maps}` | `-map` and per-track codecs for video, audio and subtitles (ffmpeg), as a separate argument |
 | `{burn}` | tail of the `-vf` chain for burning subtitles (ffmpeg), usually empty |
 
-`{audio}`, `{subtitles}` and `{maps}` must be separate list items: they
-expand into several arguments or disappear entirely. `{burn}` is appended to
+`{audio}`, `{subtitles}`, `{inputs}` and `{maps}` must be separate list
+items: they expand into several arguments or disappear entirely. `{inputs}`
+has to come before any output option (ffmpeg would read those as options of
+the extra input). Put `{maps}` after the generic codec options such as
+`"-c:a", "copy"`: it may add per-track overrides (`-c:a:1 eac3` for a TrueHD
+track in MP4), and in ffmpeg the later option wins. `{burn}` is appended to
 the end of the filters: `"-vf", "scale=320:-2{burn}"`.
 
 Arguments are passed to the process as a list, without a shell: spaces,
@@ -76,14 +81,15 @@ quotes and non-ASCII characters in paths need no escaping.
 
 The program decides which tracks to take using `ffprobe`; the preset only
 sets the defaults. The `--audio-lang`, `--sub-lang`, `--subs`,
-`--keep-commentary`, `--no-external-subs` flags and the wizard override them.
+`--drop-commentary`, `--keep-commentary`, `--no-external-subs` flags and the
+wizard override them. By default every track of each file is taken.
 
 ```toml
 subtitles = "soft"                # none | soft | forced | burn
 audio_languages = ["rus", "eng"]  # in order; [] means all tracks
 subtitle_languages = ["rus"]      # [] means any
 audio_limit = 1                   # how many audio tracks to keep; 0 means all
-drop_commentary = true            # drop director's commentary
+drop_commentary = false           # true drops director's commentary
 external_subtitles = true         # look for Movie.rus.srt / .ass next to it and in Subs/
 # Styling of burned text subtitles; without this line they look as in the
 # subtitles themselves. size: small | medium | large | pixels for a 720p frame.
@@ -109,7 +115,7 @@ Subtitle modes:
 | Mode | HandBrake | ffmpeg |
 | --- | --- | --- |
 | `none` | no subtitles | no subtitles |
-| `soft` | as tracks; PGS is skipped in MP4 (kept in MKV); external .srt/.ass are added as tracks | text tracks as `mov_text`; external files are not embedded |
+| `soft` | as tracks; PGS is skipped in MP4 (kept in MKV); external .srt/.ass are added as tracks | MP4: text tracks as `mov_text`, PGS skipped; MKV: every track copied; external files are embedded if the preset has `{inputs}` |
 | `forced` | burns forced captions (Foreign Audio Search) | not supported |
 | `burn` | burns one full track: an external file wins over an embedded one, full wins over forced | the same for text tracks; does not burn PGS |
 
