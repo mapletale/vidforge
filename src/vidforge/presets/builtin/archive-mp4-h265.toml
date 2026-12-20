@@ -1,0 +1,42 @@
+# Archive copy at the original resolution in MP4. Same idea as
+# archive-mkv-h265, within what MP4 can hold: by default every track of each
+# file is kept.
+
+id = "archive-mp4-h265"
+name = "Archive MP4 - H.265, all audio and text subtitles"
+description = """\
+Original resolution, libx265 CRF 22 10-bit. Every audio track is copied as is \
+(TrueHD and PCM, which MP4 cannot hold, are re-encoded), text subtitles become \
+MP4 tracks, chapters and metadata are kept. PGS/VobSub do not fit into MP4 \
+and are skipped: use the MKV archive for discs with bitmap subtitles."""
+
+engine = "ffmpeg"
+suffix = "AMP4"
+container = "mp4"
+cpu_per_job = 4
+memory_per_job_mb = 3000
+order = 72
+
+# Tracks: everything MP4 can hold. The --subs, --audio-lang, --sub-lang flags
+# override this.
+subtitles = "soft"
+audio_languages = []
+subtitle_languages = []
+
+[[pass]]
+label = "encoding"
+args = [
+  "-i", "{input}",
+  "{inputs}",
+  "-map_metadata", "0",
+  "-map_chapters", "0",
+  "-c:v", "libx265", "-crf", "22", "-preset", "medium",
+  "-pix_fmt", "yuv420p10le",
+  "-x265-params", "pools={threads}",
+  "-tag:v", "hvc1",
+  "-c:a", "copy",
+  "-max_muxing_queue_size", "4096",
+  "-movflags", "+faststart",
+  "{maps}",
+  "{output}",
+]

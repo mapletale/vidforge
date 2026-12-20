@@ -108,7 +108,7 @@ def _parse_tracks(data: dict, source: Path | str) -> TrackPolicy:
         audio_languages=languages["audio_languages"],
         subtitle_languages=languages["subtitle_languages"],
         subtitles=mode,
-        drop_commentary=bool(data.get("drop_commentary", True)),
+        drop_commentary=bool(data.get("drop_commentary", False)),
         external_subtitles=bool(data.get("external_subtitles", True)),
         audio_limit=max(0, int(data.get("audio_limit", 0))),
     )

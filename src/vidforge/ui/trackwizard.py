@@ -212,22 +212,24 @@ def ask_tracks_from_files(
 
     # ---- audio --------------------------------------------------------
     audio_picks: tuple[TrackPick, ...] = ()
+    keep_all_audio = True
     if len(tracks.audio) > 1:
         chosen = ask(
             questionary.checkbox(
-                "Audio tracks (Space = tick, order as in the list):",
+                "Audio tracks (Space = tick; all ticked = every track of each file):",
                 choices=[
-                    Choice(
-                        f"#{s.handbrake_number} {s.describe()}", s,
-                        checked=not s.commentary,
-                    )
+                    Choice(f"#{s.handbrake_number} {s.describe()}", s, checked=True)
                     for s in tracks.audio
                 ],
                 validate=lambda items: bool(items) or "At least one is required",
                 style=style_q,
             )
         )
-        audio_picks = tuple(TrackPick.of(s) for s in chosen)
+        # Everything ticked: take every track of every file rather than
+        # look for this sample's tracks, since other movies may differ.
+        keep_all_audio = len(chosen) == len(tracks.audio)
+        if not keep_all_audio:
+            audio_picks = tuple(TrackPick.of(s) for s in chosen)
 
     # ---- subtitles ----------------------------------------------------
     subtitle_items: list[Stream | ExternalSubtitle] = [*tracks.subtitles, *external]
@@ -236,7 +238,7 @@ def ask_tracks_from_files(
         return TrackPolicy(
             subtitles=SubtitleMode.NONE,
             audio_picks=audio_picks,
-            drop_commentary=base.drop_commentary,
+            drop_commentary=False if keep_all_audio else base.drop_commentary,
             audio_limit=0 if audio_picks else base.audio_limit,
         )
 
@@ -286,9 +288,13 @@ def ask_tracks_from_files(
             style = ask_style(ask, style_q)
     elif mode is SubtitleMode.SOFT:
         mp4 = preset.container == "mp4"
+        selectable = [
+            i for i in subtitle_items
+            if not (mp4 and isinstance(i, Stream) and i.is_bitmap)
+        ]
         chosen = ask(
             questionary.checkbox(
-                "Subtitles as tracks:",
+                "Subtitles as tracks (all ticked = every track of each file):",
                 choices=[
                     Choice(
                         _sub_label(i), i,
@@ -304,9 +310,10 @@ def ask_tracks_from_files(
                 style=style_q,
             )
         )
-        subtitle_picks = tuple(TrackPick.of(i) for i in chosen)
-        if not subtitle_picks:
+        if not chosen:
             mode = SubtitleMode.NONE
+        elif len(chosen) < len(selectable):
+            subtitle_picks = tuple(TrackPick.of(i) for i in chosen)
 
     languages = tuple(dict.fromkeys(p.language for p in audio_picks))
     sub_languages = tuple(dict.fromkeys(p.language for p in subtitle_picks))
@@ -314,7 +321,7 @@ def ask_tracks_from_files(
         audio_languages=languages,
         subtitle_languages=sub_languages,
         subtitles=mode,
-        drop_commentary=base.drop_commentary,
+        drop_commentary=False if keep_all_audio else base.drop_commentary,
         external_subtitles=base.external_subtitles,
         audio_limit=0 if audio_picks else base.audio_limit,
         audio_picks=audio_picks,

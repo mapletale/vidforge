@@ -83,10 +83,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SIZE",
         help="burn size: small, medium, large or pixels for a 720p frame",
     )
-    tracks.add_argument(
+    commentary = tracks.add_mutually_exclusive_group()
+    commentary.add_argument(
+        "--drop-commentary",
+        action="store_true",
+        help="drop commentary tracks (by default every track is kept)",
+    )
+    commentary.add_argument(
         "--keep-commentary",
         action="store_true",
-        help="do not drop commentary tracks",
+        help="keep commentary tracks even if the preset drops them",
     )
     tracks.add_argument(
         "--no-external-subs",
@@ -141,6 +147,8 @@ def apply_track_flags(policy: TrackPolicy, args) -> TrackPolicy:
         changes["subtitles"] = SubtitleMode(args.subs)
     if args.keep_commentary:
         changes["drop_commentary"] = False
+    if args.drop_commentary:
+        changes["drop_commentary"] = True
     if args.no_external_subs:
         changes["external_subtitles"] = False
     if args.audio_track:
@@ -175,8 +183,8 @@ def _positions(kind: str, raw: str) -> tuple[TrackPick, ...]:
 def _track_flags_given(args) -> bool:
     return any(
         (args.audio_lang is not None, args.sub_lang is not None, args.subs,
-         args.keep_commentary, args.no_external_subs, args.audio_track,
-         args.sub_track, args.sub_color, args.sub_font, args.sub_size)
+         args.keep_commentary, args.drop_commentary, args.no_external_subs,
+         args.audio_track, args.sub_track, args.sub_color, args.sub_font, args.sub_size)
     )
 
 
@@ -484,8 +492,12 @@ def replace_runtime_flags(config, args):
 
 def show_dry_run(console, config, plan, prober) -> None:
     """What will be done with each file, without encoding."""
+    import tempfile
+    from pathlib import Path
+
     from rich.markup import escape
 
+    from .tracks import render_ffmpeg
     from .worker import select_for
 
     console.print(
@@ -501,6 +513,15 @@ def show_dry_run(console, config, plan, prober) -> None:
         if selection is None:
             console.print("  [muted]tracks are fixed in the preset itself[/muted]")
             continue
+        if config.preset.engine.value == "ffmpeg":
+            # Rendering adds notes of its own (audio re-encoded for MP4...).
+            with tempfile.TemporaryDirectory(prefix="vidforge-dry-") as linkdir:
+                render_ffmpeg(
+                    selection, task.source, Path(linkdir),
+                    config.preset.container,
+                    copy_audio=config.preset.copies_audio,
+                    extra_inputs=config.preset.takes_inputs,
+                )
         for line in selection.describe():
             style = "warn" if line.startswith("!") else "muted"
             console.print(f"  [{style}]{escape(line)}[/{style}]")
