@@ -282,7 +282,6 @@ vidforge -i /media/plex02/Movies -p archive-mkv-h265 --dry-run
 
 - The wizard first asks "All tracks" or "Selected tracks"; the file
   analysis runs only for "Selected tracks".
-
 - The track wizard shows the file with the most tracks instead of the
   first one, and no longer turns subtitles off for every file when that
   file has none.
