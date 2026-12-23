@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from vidforge.config import EncodeConfig, SaveMode
 from vidforge.constants import TMP_PREFIX
-from vidforge.discovery import TaskState, build_plan
+from vidforge.discovery import TaskState, build_plan, find_stale_temp_files
 from vidforge.presets.registry import BUILTIN_DIR, load_registry
 
 
@@ -18,6 +19,9 @@ class FakeJournal:
 
     def was_produced(self, path: Path, profile_id: str | None = None) -> bool:
         return str(path) in self.produced
+
+    def was_kept(self, path: Path, profile_id: str) -> bool:
+        return False
 
 
 class FakeProber:
@@ -78,6 +82,18 @@ def test_temp_leftovers_are_not_taken_as_sources(tmp_path: Path) -> None:
 
     assert [t.source.name for t in plan.tasks] == ["real.mkv"]
     assert len(plan.stale_temp_files) == 1
+
+
+def test_temp_file_of_a_running_process_is_not_a_leftover(tmp_path: Path) -> None:
+    """Another run may be working on a nested folder right now."""
+    alive = subprocess.Popen(["sleep", "30"])
+    try:
+        touch(tmp_path / f"{TMP_PREFIX}{alive.pid}-abc.mp4")
+        assert find_stale_temp_files({tmp_path}) == []
+    finally:
+        alive.kill()
+        alive.wait()
+    assert len(find_stale_temp_files({tmp_path})) == 1
 
 
 def test_output_dir_is_not_rescanned(tmp_path: Path) -> None:

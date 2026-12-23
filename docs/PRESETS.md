@@ -18,6 +18,8 @@ To see what was found: `vidforge --list-presets`
 ```toml
 id = "my-tiny"                    # lowercase latin letters, digits, . - _
 name = "My tiny format"           # shown in the menu
+group = "My presets"              # menu section, "Your presets" by default
+purpose = "for the kitchen tablet" # one short line next to the name
 description = "What it is and when to use it"
 
 engine = "ffmpeg"                 # ffmpeg | handbrake
@@ -29,6 +31,43 @@ order = 50                        # lower means higher in the menu
 [[pass]]
 args = ["-i", "{input}", "-c:v", "libx265", "-crf", "30", "{output}"]
 ```
+
+`hidden = true` keeps a preset out of the wizard; `-p id` still works.
+
+## File size
+
+With a `[size]` table the video bitrate is computed for each file and put in
+place of `{video_kbps}`:
+
+```toml
+[size]
+movie_mb = 3072          # the whole file, 3 GB; or mb_per_hour = 1500
+min_video_kbps = 1000    # a long movie outgrows the size rather than fall apart
+max_video_kbps = 12000   # a short clip does not need more
+audio_kbps = 160         # per track, if args encode audio with a fixed bitrate
+```
+
+Without `audio_kbps` (HandBrake presets only) the program itself adds `-E`,
+`-B` and `--mixdown` after `{audio}`: compact tracks are copied, the rest become
+E-AC-3, 5.1 at `surround_kbps` (448 by default).
+
+The easiest way to get another size is to copy `movie-1080p-4gb.toml` and change
+`id`, `name`, `suffix` and `movie_mb`.
+
+## HDR and interlacing
+
+`hdr = "sdr"` (default) converts HDR sources to SDR, `hdr = "keep"` leaves them.
+The filters go where the template has these placeholders, and are empty for an
+ordinary source:
+
+| Placeholder | HandBrake | ffmpeg |
+| --- | --- | --- |
+| `{filters}` | `--comb-detect --decomb`, `--colorspace ...` | a complete `-vf ...`; only for templates without their own `-vf` |
+| `{deinterlace}` | - | start of a `-vf` chain: `"{deinterlace}scale=1280:-2{tonemap}{burn}"` |
+| `{tonemap}` | - | after scaling, before `{burn}` |
+| `{hdr_metadata}` | - | end of `-x265-params`: HDR10 metadata when HDR is kept |
+
+A preset without them works as before and leaves the picture alone.
 
 ## Multiple passes
 
@@ -64,9 +103,11 @@ args = ["-i", "{input}", "-x265-params", "pass=2:stats={passlog}", "{output}"]
 | `{subtitles}` | selected subtitles (HandBrake), as a separate argument |
 | `{inputs}` | external subtitle files as extra `-i` inputs (ffmpeg), right after `"-i", "{input}"` |
 | `{maps}` | `-map` and per-track codecs for video, audio and subtitles (ffmpeg), as a separate argument |
+| `{video_kbps}` | video bitrate computed from the `[size]` table |
+| `{filters}`, `{deinterlace}`, `{tonemap}`, `{hdr_metadata}` | see [HDR and interlacing](#hdr-and-interlacing) |
 | `{burn}` | tail of the `-vf` chain for burning subtitles (ffmpeg), usually empty |
 
-`{audio}`, `{subtitles}`, `{inputs}` and `{maps}` must be separate list
+`{audio}`, `{subtitles}`, `{inputs}`, `{maps}` and `{filters}` must be separate list
 items: they expand into several arguments or disappear entirely. `{inputs}`
 has to come before any output option (ffmpeg would read those as options of
 the extra input). Put `{maps}` after the generic codec options such as

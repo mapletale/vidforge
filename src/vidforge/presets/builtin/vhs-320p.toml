@@ -3,7 +3,9 @@
 # ~/.config/vidforge/presets/ and edit it: the copy there overrides the built-in one.
 
 id = "vhs-320p"
-name = "VHS 320p - maximum compression"
+name = "VHS 320p"
+group = "Very small files (MP4)"
+purpose = "smallest possible, about 50 MB per hour, rough picture"
 description = """\
 libx265 80 kbit/s in two passes, hqdn3d denoise, mono AAC audio 32 kbit/s \
 at 24 kHz. A movie shrinks to about 80 MB per hour and a half. \
@@ -18,7 +20,7 @@ container = "mp4"
 # two cores per job; throughput comes from the number of jobs.
 cpu_per_job = 2
 memory_per_job_mb = 700
-order = 50
+order = 310
 
 # Tracks: one audio track (the first matching --audio-lang, otherwise the
 # default track), text subtitles as tracks.
@@ -36,7 +38,7 @@ weight = 0.7
 args = [
   "-i", "{input}",
   "-map", "0:V:0",
-  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-vf", "{deinterlace}scale=320:-2{tonemap},hqdn3d{burn}",
   "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
   "-x265-params", "pass=1:stats={passlog}:pools={threads}",
   "-fps_mode", "cfr",
@@ -50,7 +52,7 @@ weight = 1.0
 args = [
   "-i", "{input}",
   "{maps}",
-  "-vf", "scale=320:-2,hqdn3d{burn}",
+  "-vf", "{deinterlace}scale=320:-2{tonemap},hqdn3d{burn}",
   "-c:v", "libx265", "-b:v", "80k", "-preset", "slower",
   "-x265-params", "pass=2:stats={passlog}:pools={threads}",
   "-fps_mode", "cfr",

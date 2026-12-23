@@ -94,6 +94,10 @@ class Runner:
             self.run_log.write(f"EXCEPTION {task.source} - {error!r}")
             return task
         finally:
+            if task.state is TaskState.SKIPPED and not task.encoded:
+                # Otherwise a few small movies would use up "3 files a night"
+                # every night, and the rest would never get their turn.
+                self.gate.give_back()
             self.dashboard.on_finish(task)
 
     # ------------------------------------------------------------------

@@ -75,7 +75,7 @@ class PlainReporter:
                 saved = 100 * (1 - task.output_size / max(task.size, 1))
                 detail = (
                     f"{human_size(task.size)} -> {human_size(task.output_size)} "
-                    f"(-{saved:.0f}%), {human_time(task.elapsed)}"
+                    f"({-saved:+.0f}%), {human_time(task.elapsed)}"
                 )
             else:
                 detail = task.reason

@@ -172,6 +172,11 @@ class LimitGate:
             self._started += 1
             return True, ""
 
+    def give_back(self) -> None:
+        """The file needed no encoding, so it does not count towards the limit."""
+        with self._lock:
+            self._started = max(0, self._started - 1)
+
     def status(self) -> str:
         if self.limit.unlimited:
             return ""
