@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import questionary
-from questionary import Choice
+from questionary import Choice, Separator
 from rich.align import Align
 from rich.console import Console, Group
 from rich.panel import Panel
@@ -86,20 +86,17 @@ def ask_input_dir(console: Console) -> Path:
 
 
 def ask_profile(registry: Registry) -> Preset:
-    """A flat list of ready-made presets, without nested toggles."""
+    """One list of ready-made presets, in sections by purpose."""
     if not registry.presets:
         raise Cancelled
 
-    choices = []
-    for preset in registry.presets:
-        marks = [preset.engine.value]
-        if preset.multipass:
-            marks.append(f"{len(preset.passes)} passes")
-        if not preset.builtin:
-            marks.append("custom")
-        choices.append(
-            Choice(f"{preset.name}   [{', '.join(marks)}]", preset)
-        )
+    choices: list = []
+    for title, presets in registry.grouped():
+        choices.append(Separator(f"\n  {title}"))
+        width = max(len(preset.name) for preset in presets)
+        for preset in presets:
+            label = f"{preset.name:<{width}}  {preset.purpose}".rstrip()
+            choices.append(Choice(label, preset))
 
     return _ask(
         questionary.select(
@@ -314,7 +311,8 @@ def ask_save_mode(console: Console) -> SaveMode:
             Text.from_markup(
                 "The original is deleted [warn]only[/warn] after the result\n"
                 "has been encoded, verified with ffprobe and moved into place.\n"
-                "Files that fail to encode are left untouched.\n\n"
+                "Files that fail to encode or would not get smaller are\n"
+                "left untouched.\n\n"
                 "[err]Deletion of already processed files cannot be undone.[/err]\n"
                 "Having a backup is recommended."
             ),
@@ -384,6 +382,8 @@ def summary_panel(config: EncodeConfig, plan, free_bytes: int) -> Panel:
     )
     if preset.description:
         table.add_row("", f"[muted]{preset.description}[/muted]")
+    if preset.size is not None:
+        table.add_row("File size", preset.size.describe())
     if preset.supports_tracks:
         table.add_row("Tracks", config.tracks.describe())
     else:

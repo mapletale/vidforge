@@ -3,7 +3,9 @@
 # tracks differ from file to file: by default every track of each file is kept.
 
 id = "archive-mkv-h265"
-name = "Archive MKV - H.265, all tracks as is"
+name = "Archive MKV · H.265"
+group = "Archive: original resolution, every track"
+purpose = "smaller originals, nothing lost: PGS, DTS, fonts, HDR"
 description = """\
 Original resolution, libx265 CRF 22 10-bit. Every audio track, every subtitle \
 track (including PGS/VobSub), chapters, fonts and metadata are copied without \
@@ -11,10 +13,11 @@ changes. External .srt/.ass next to the video are added as tracks."""
 
 engine = "ffmpeg"
 suffix = "AMKV"
+hdr = "keep"
 container = "mkv"
 cpu_per_job = 4
 memory_per_job_mb = 3000
-order = 71
+order = 300
 
 # Tracks: everything. The --subs, --audio-lang, --sub-lang flags override this.
 subtitles = "soft"
@@ -28,9 +31,10 @@ args = [
   "{inputs}",
   "-map_metadata", "0",
   "-map_chapters", "0",
+  "{filters}",
   "-c:v", "libx265", "-crf", "22", "-preset", "medium",
   "-pix_fmt", "yuv420p10le",
-  "-x265-params", "pools={threads}",
+  "-x265-params", "pools={threads}{hdr_metadata}",
   "-c:a", "copy",
   "-max_muxing_queue_size", "4096",
   "{maps}",

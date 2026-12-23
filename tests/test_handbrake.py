@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from dev.generate_presets import RECIPES
+from dev.generate_presets import RECIPES, SIZED_RECIPES, command_for
 from dev.recipes import Codec, Content, Device, Speed, build_command
 from vidforge.presets.registry import BUILTIN_DIR, load_registry
 from vidforge.utils import expand_user_path, human_size, human_time
@@ -94,12 +94,12 @@ def test_threads_placeholder_is_present() -> None:
 # --------------------------------------------- presets versus code
 
 
-@pytest.mark.parametrize("recipe", [r.id for r in RECIPES])
+@pytest.mark.parametrize("recipe", [r.id for r in (*RECIPES, *SIZED_RECIPES)])
 def test_presets_match_build_command(recipe: str) -> None:
     """The generated file must match what the code builds."""
-    spec = next(r for r in RECIPES if r.id == recipe)
+    spec = next(r for r in (*RECIPES, *SIZED_RECIPES) if r.id == recipe)
     # Without the binary name: the engine supplies it.
-    expected = build_command(spec.device, spec.content, spec.codec, spec.speed)[1:]
+    expected = command_for(spec)[1:]
 
     preset = load_registry([BUILTIN_DIR]).get(recipe)
     assert preset is not None, f"preset {recipe} not found on disk"
@@ -107,6 +107,33 @@ def test_presets_match_build_command(recipe: str) -> None:
         f"{recipe} drifted from the code; regenerate with "
         "dev/generate_presets.py"
     )
+
+
+def test_tv_has_room_for_busy_scenes() -> None:
+    c = cmd(device=Device.TV)
+    assert "vbv-maxrate=10000:vbv-bufsize=20000" in c[c.index("--encopts") + 1]
+    c = cmd(device=Device.TV, codec=Codec.H265)
+    assert "vbv-maxrate=8000:vbv-bufsize=16000" in c[c.index("--encopts") + 1]
+
+
+@pytest.mark.parametrize(
+    "line,percent",
+    [
+        ("Encoding: task 1 of 1, 50.00 %", 50.0),
+        ("Encoding: task 1 of 2, 50.00 %", 22.5),
+        ("Encoding: task 2 of 2, 50.00 %", 72.5),
+        ("Encoding: task 2 of 2, 100.00 %", 100.0),
+    ],
+)
+def test_two_pass_progress_never_goes_back(tmp_path, line, percent) -> None:
+    import io
+
+    from vidforge.handbrake import EncoderRun
+
+    seen = []
+    run = EncoderRun(["x"], tmp_path / "log", lambda *a: seen.append(a[0]))
+    run._handle_line(line, io.StringIO(), 0.0, 1.0)
+    assert seen == [pytest.approx(percent)]
 
 
 def test_every_recipe_has_a_file() -> None:

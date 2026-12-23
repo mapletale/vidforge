@@ -13,16 +13,21 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from ..tracks import SPLICE_PLACEHOLDERS, TrackPolicy
+from ..picture import HdrPolicy
+from ..sizing import SizeTarget
+from ..tracks import SPLICE_PLACEHOLDERS, TRACK_PLACEHOLDERS, TrackPolicy
 
 #: Placeholders allowed in preset arguments.
 #: {audio}, {subtitles}, {inputs} and {maps} stand as a separate argument and
 #: expand into several; {burn} is appended to the -vf chain. {inputs} adds
 #: external subtitle files as extra ffmpeg inputs, so it goes right after
 #: "-i {input}", before any output option.
+#: {filters}, {deinterlace}, {tonemap} and {hdr_metadata} are empty for an ordinary
+#: SDR progressive source, see picture.py. {video_kbps} needs a [size] table.
 PLACEHOLDERS = frozenset(
     {"input", "output", "passlog", "workdir", "threads", "null",
-     "audio", "subtitles", "inputs", "maps", "burn"}
+     "audio", "subtitles", "inputs", "maps", "burn",
+     "filters", "deinterlace", "tonemap", "hdr_metadata", "video_kbps"}
 )
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
@@ -77,6 +82,15 @@ class Preset:
     #: parallelise poorly: a 320x180 frame has only three CTU rows,
     #: so scale the number of jobs, not the threads inside a job.
     cpu_per_job: int = 4
+    #: Menu section and one short line on what the preset is for.
+    group: str = ""
+    purpose: str = ""
+    #: Available by id, but not offered in the wizard.
+    hidden: bool = False
+    #: What to do with an HDR source.
+    hdr: HdrPolicy = HdrPolicy.SDR
+    #: The file size is known in advance; the bitrate is computed per file.
+    size: SizeTarget | None = None
     #: Menu order: lower comes first.
     order: int = 100
     source: Path | None = None
@@ -88,7 +102,7 @@ class Preset:
     def supports_tracks(self) -> bool:
         """The template can take a track selection."""
         return any(
-            arg in SPLICE_PLACEHOLDERS
+            arg in TRACK_PLACEHOLDERS
             for spec in self.passes
             for arg in spec.args
         )
@@ -106,6 +120,16 @@ class Preset:
     def takes_inputs(self) -> bool:
         """The template has {inputs}: external subtitles can become tracks."""
         return any("{inputs}" in spec.args for spec in self.passes)
+
+    @property
+    def adapts_picture(self) -> bool:
+        """The template can deinterlace and convert HDR when needed."""
+        return any(
+            name in arg
+            for spec in self.passes
+            for arg in spec.args
+            for name in ("{filters}", "{deinterlace}", "{tonemap}")
+        )
 
     @property
     def multipass(self) -> bool:
@@ -143,6 +167,8 @@ class Substitutions:
     splices: dict[str, list[str]] = field(default_factory=dict)
     #: Tail of the filter chain for {burn}, e.g. ",subtitles=...".
     burn: str = ""
+    #: Values for {deinterlace}, {tonemap}, {hdr_metadata} and {video_kbps}.
+    inline: dict[str, str] = field(default_factory=dict)
 
     def as_map(self) -> dict[str, str]:
         return {
@@ -153,6 +179,10 @@ class Substitutions:
             "threads": str(self.threads),
             "null": self.null,
             "burn": self.burn,
+            "deinterlace": "",
+            "tonemap": "",
+            "hdr_metadata": "",
+            **self.inline,
         }
 
 
@@ -220,6 +250,20 @@ def validate_preset(preset: Preset) -> None:
                 f"pass {index} is not analysis but has no {{output}}: "
                 "nowhere to write the result",
             )
+
+    uses_bitrate = any(
+        "{video_kbps}" in arg for spec in preset.passes for arg in spec.args
+    )
+    if uses_bitrate != (preset.size is not None):
+        raise PresetError(where, "{video_kbps} and a [size] table go together")
+    if (
+        preset.size is not None
+        and preset.engine is Engine.FFMPEG
+        and not preset.size.audio_kbps
+    ):
+        raise PresetError(where, "size: ffmpeg presets need audio_kbps")
+    if preset.size is not None and not preset.supports_tracks:
+        raise PresetError(where, "a [size] table needs {audio} or {maps}")
 
     if preset.passes[-1].analysis:
         raise PresetError(where, "the last pass cannot be analysis")

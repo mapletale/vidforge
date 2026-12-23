@@ -85,23 +85,43 @@ class Journal:
         if fingerprint is None:
             return False
         record = self._index.get(fingerprint.path)
-        if record is None:
+        if record is None or record.get("kept"):
             return False
-        if record.get("size") != fingerprint.size:
-            return False
-        if abs(record.get("mtime", 0) - fingerprint.mtime) > 2:
+        if not self._unchanged(record, fingerprint):
             return False
         return profile_id is None or record.get("profile") == profile_id
 
+    def was_kept(self, path: Path, profile_id: str) -> bool:
+        """An original this preset could not make smaller: do not try again."""
+        fingerprint = Fingerprint.of(path)
+        if fingerprint is None:
+            return False
+        record = self._index.get(fingerprint.path)
+        return (
+            record is not None
+            and bool(record.get("kept"))
+            and record.get("profile") == profile_id
+            and self._unchanged(record, fingerprint)
+        )
+
+    @staticmethod
+    def _unchanged(record: dict, fingerprint: Fingerprint) -> bool:
+        return (
+            record.get("size") == fingerprint.size
+            and abs(record.get("mtime", 0) - fingerprint.mtime) <= 2
+        )
+
     def record(self, path: Path, profile_id: str, source_size: int) -> None:
+        self._store(path, {"profile": profile_id, "source_size": source_size})
+
+    def record_kept(self, path: Path, profile_id: str) -> None:
+        self._store(path, {"profile": profile_id, "kept": True})
+
+    def _store(self, path: Path, details: dict) -> None:
         fingerprint = Fingerprint.of(path)
         if fingerprint is None:
             return
-        record = fingerprint.as_dict() | {
-            "profile": profile_id,
-            "source_size": source_size,
-            "ts": int(time.time()),
-        }
+        record = fingerprint.as_dict() | details | {"ts": int(time.time())}
         with self._lock:
             self._index[fingerprint.path] = record
             try:

@@ -129,6 +129,9 @@ class Stream:
     default: bool = False
     forced: bool = False
     commentary: bool = False
+    #: Bits per second and bytes, when the container knows them.
+    bitrate: int | None = None
+    size_bytes: int | None = None
 
     @property
     def handbrake_number(self) -> int:
@@ -177,6 +180,13 @@ class SourceTracks:
     closed_captions: bool = False
 
 
+def _number(raw) -> int | None:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def streams_from_ffprobe(data: dict) -> SourceTracks:
     """Parses the JSON of `ffprobe -show_streams`."""
     audio: list[Stream] = []
@@ -206,6 +216,11 @@ def streams_from_ffprobe(data: dict) -> SourceTracks:
                 forced=bool(disposition.get("forced")),
                 commentary=bool(disposition.get("comment"))
                 or bool(_COMMENTARY_RE.search(title)),
+                bitrate=_number(raw.get("bit_rate"))
+                or _number(tags.get("bps") or tags.get("bps-eng")),
+                size_bytes=_number(
+                    tags.get("number_of_bytes") or tags.get("number_of_bytes-eng")
+                ),
             )
         )
     return SourceTracks(tuple(audio), tuple(subtitles), captions)
@@ -541,6 +556,8 @@ class TrackSelection:
     mode: SubtitleMode = SubtitleMode.SOFT
     #: What did not go as requested. Shown in --dry-run and written to the log.
     notes: list[str] = field(default_factory=list)
+    #: Chosen bitmap subtitle tracks that MP4 cannot hold.
+    lost_subtitles: int = 0
     #: ffprobe unavailable: no selection was made, the engine decides.
     unknown: bool = False
 
@@ -680,6 +697,7 @@ def select_tracks(
             if container == "mp4":
                 bitmap = [s for s in internal_picked if s.is_bitmap]
                 if bitmap:
+                    selection.lost_subtitles = len(bitmap)
                     selection.notes.append(
                         "bitmap subtitles do not fit into MP4 and were skipped"
                     )
@@ -699,6 +717,7 @@ def select_tracks(
         if container == "mp4":
             bitmap = [s for s in internal if s.is_bitmap]
             if bitmap:
+                selection.lost_subtitles = len(bitmap)
                 selection.notes.append(
                     f"{len(bitmap)} PGS/VobSub track(s) do not fit into MP4 "
                     "and were skipped: burn them (--subs burn) or use an MKV "
@@ -734,7 +753,8 @@ def select_tracks(
 # ----------------------------------------------------- engine arguments
 
 #: Placeholders that expand into several arguments.
-SPLICE_PLACEHOLDERS = frozenset({"{audio}", "{subtitles}", "{maps}", "{inputs}"})
+TRACK_PLACEHOLDERS = frozenset({"{audio}", "{subtitles}", "{maps}", "{inputs}"})
+SPLICE_PLACEHOLDERS = TRACK_PLACEHOLDERS | {"{filters}"}
 
 
 def _safe_link(

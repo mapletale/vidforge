@@ -49,8 +49,10 @@ def test_vhs_preset_matches_original_script() -> None:
 
     first, second = (list(spec.args) for spec in preset.passes)
     for args in (first, second):
-        # {burn} is empty while subtitles are not burned.
-        assert args[args.index("-vf") + 1] == "scale=320:-2,hqdn3d{burn}"
+        # Every placeholder is empty for an ordinary source without burning.
+        assert args[args.index("-vf") + 1] == (
+            "{deinterlace}scale=320:-2{tonemap},hqdn3d{burn}"
+        )
         assert args[args.index("-c:v") + 1] == "libx265"
         assert args[args.index("-b:v") + 1] == "80k"
         assert args[args.index("-preset") + 1] == "slower"
@@ -340,6 +342,41 @@ def test_set_covers_the_main_cases() -> None:
     assert any(i.startswith("tv-") for i in ids)
     assert any("burn" in i for i in ids)      # burned subtitles
     assert len(ids) >= 12
+
+
+def test_menu_explains_every_preset() -> None:
+    """Every built-in preset sits in a section and says what it is for."""
+    registry = load_registry([BUILTIN_DIR])
+    shown = [p for _, presets in registry.grouped() for p in presets]
+    for preset in shown:
+        assert preset.group and preset.purpose, preset.id
+        assert len(preset.purpose) <= 60, f"{preset.id}: too long for the menu"
+    names = [p.name for p in registry.presets]
+    assert len(names) == len(set(names))
+    assert shown[0].id == "movie-1080p-4gb"
+    assert "hb-tv-1080p-h264" in registry.ids
+    assert "hb-tv-1080p-h264" not in [p.id for p in shown]
+
+
+def test_sections_follow_the_menu_order() -> None:
+    registry = load_registry([BUILTIN_DIR])
+    shown = [p.order for _, presets in registry.grouped() for p in presets]
+    assert shown == sorted(shown)
+
+
+def test_custom_preset_without_a_section_is_still_shown(tmp_path: Path) -> None:
+    (tmp_path / "mine.toml").write_text(
+        'id = "mine"\nname = "Mine"\nengine = "ffmpeg"\n'
+        '[[pass]]\nargs = ["-i", "{input}", "{output}"]\n',
+        encoding="utf-8",
+    )
+    sections = dict(load_registry([BUILTIN_DIR, tmp_path]).grouped())
+    assert [p.id for p in sections["Your presets"]] == ["mine"]
+
+
+def test_every_builtin_handles_hdr_and_interlacing() -> None:
+    for preset in load_registry([BUILTIN_DIR]).presets:
+        assert preset.adapts_picture, preset.id
 
 
 # ------------------------------------------------ CPU load

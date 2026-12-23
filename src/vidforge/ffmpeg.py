@@ -37,6 +37,7 @@ class FfmpegRun(ManagedProcess):
         idle_io: bool = False,
         splices: dict[str, list[str]] | None = None,
         burn: str = "",
+        inline: dict[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.preset = preset
@@ -50,6 +51,7 @@ class FfmpegRun(ManagedProcess):
         self.idle_io = idle_io
         self.splices = dict(splices or {})
         self.burn = burn
+        self.inline = dict(inline or {})
 
     # ------------------------------------------------------------------
 
@@ -67,6 +69,7 @@ class FfmpegRun(ManagedProcess):
                 threads=self.threads,
                 splices=self.splices,
                 burn=self.burn,
+                inline=self.inline,
             )
             with self.log_path.open(
                 "w", encoding="utf-8", errors="replace"

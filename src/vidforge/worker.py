@@ -10,19 +10,19 @@ import os
 import shutil
 import tempfile
 import threading
-import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 
 from .config import EncodeConfig
-from .constants import TMP_PREFIX
-from .discovery import Task, TaskState
+from .discovery import Task, TaskState, temp_name
 from .engines import Runner, build_runner
 from .journal import Journal, RunLog
+from .picture import Picture, ffmpeg_fix, handbrake_fix
 from .presets.model import Engine
 from .probe import Prober
+from .sizing import SizePlan, plan_size
 from .subconv import make_styled_ass
 from .tracks import (
     ExternalSubtitle,
@@ -34,7 +34,7 @@ from .tracks import (
     render_handbrake,
     select_tracks,
 )
-from .utils import quiet_unlink
+from .utils import human_size, quiet_unlink
 
 #: (task, percent, eta, fps)
 ProgressHook = Callable[[Task, float, float | None, float | None], None]
@@ -72,6 +72,115 @@ def select_for(
     return selection
 
 
+class CannotEncode(Exception):
+    """The preset cannot handle this file; the original is left alone."""
+
+
+@dataclass(slots=True)
+class EncodePlan:
+    """Everything the preset template needs to know about one file."""
+
+    selection: TrackSelection | None
+    splices: dict[str, list[str]] = field(default_factory=dict)
+    burn: str = ""
+    inline: dict[str, str] = field(default_factory=dict)
+    picture: Picture | None = None
+    size: SizePlan | None = None
+    #: Lines for the run log and for --dry-run.
+    lines: list[str] = field(default_factory=list)
+
+
+def plan_encode(
+    config: EncodeConfig,
+    prober: Prober,
+    source: Path,
+    linkdir: Path,
+    selection: TrackSelection | None,
+) -> EncodePlan:
+    """Turns the track selection and the source picture into arguments."""
+    preset = config.preset
+    plan = EncodePlan(selection)
+    plan.picture = prober.picture(source)
+
+    if preset.size is not None:
+        info = prober.inspect(source)
+        if selection is None or info is None or not info.duration:
+            raise CannotEncode(
+                "the duration is unknown, so the bitrate for the target size "
+                "cannot be computed"
+            )
+        plan.size = plan_size(
+            preset.size,
+            info.duration,
+            source.stat().st_size,
+            plan.picture,
+            selection,
+        )
+        plan.inline["video_kbps"] = str(plan.size.video_kbps)
+
+    if preset.engine is Engine.FFMPEG:
+        fix = ffmpeg_fix(plan.picture, preset.hdr)
+        if selection is not None:
+            plan.splices, plan.burn = render_ffmpeg(
+                selection,
+                source,
+                linkdir,
+                preset.container,
+                copy_audio=preset.copies_audio,
+                extra_inputs=preset.takes_inputs,
+            )
+    else:
+        fix = handbrake_fix(plan.picture, preset.hdr)
+        if selection is not None:
+            plan.splices = render_handbrake(selection, linkdir)
+            if plan.size is not None:
+                plan.splices["{audio}"] += plan.size.audio_args
+    plan.splices["{filters}"] = fix.filters
+    plan.inline |= {
+        "deinterlace": fix.deinterlace,
+        "tonemap": fix.tonemap,
+        "hdr_metadata": fix.hdr10,
+    }
+
+    if selection is not None:
+        plan.lines += selection.describe()
+    if preset.adapts_picture:
+        plan.lines += fix.notes
+    elif plan.picture is not None and plan.picture.wrong_colours:
+        plan.lines += [note for note in fix.notes if note.startswith("!")]
+    if plan.size is not None:
+        plan.lines.append(
+            f"size: about {human_size(plan.size.expected_bytes)} "
+            f"(video {plan.size.video_kbps} kbit/s)"
+        )
+        plan.lines += plan.size.notes
+    return plan
+
+
+def reason_to_keep(
+    config: EncodeConfig, plan: EncodePlan, source_size: int
+) -> str:
+    """Replace mode: why encoding this file would only do harm, or ''."""
+    if not config.replace:
+        return ""
+    if plan.selection is not None and plan.selection.lost_subtitles:
+        return (
+            f"original kept: {plan.selection.lost_subtitles} bitmap subtitle "
+            "track(s) do not fit into MP4 and would be lost for good; use an MKV "
+            "preset, or --subs burn / --subs none"
+        )
+    if (
+        plan.size is not None
+        and not config.allow_larger
+        and source_size <= plan.size.target_bytes
+    ):
+        return (
+            f"original kept: {human_size(source_size)} is already within the "
+            f"target size of {human_size(plan.size.target_bytes)}"
+        )
+    return ""
+
+
 def apply_style(
     selection: TrackSelection, config: EncodeConfig, source: Path, workdir: Path
 ) -> None:
@@ -94,6 +203,23 @@ def apply_style(
     selection.external = [
         ExternalSubtitle(styled, burned.language, tail=".styled.ass")
     ]
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """Size and modification time: do they still describe the same file?"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _flush_to_disk(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 class Transcoder:
@@ -128,11 +254,11 @@ class Transcoder:
         except OSError as error:
             return self._fail(task, f"no access to the output folder: {error}")
 
+        before = _identity(task.source)
+
         # The temporary file sits next to the result, so the final
         # os.replace() is an atomic rename within one filesystem.
-        temp_path = task.target.parent / (
-            f"{TMP_PREFIX}{uuid.uuid4().hex[:12]}{task.target.suffix}"
-        )
+        temp_path = task.target.parent / temp_name(task.target.suffix)
 
         log_path = self.ctx.run_log.encoder_log_path(task.source)
 
@@ -151,24 +277,32 @@ class Transcoder:
         # temporary folder only while this file is being encoded.
         linkdir = Path(tempfile.mkdtemp(prefix="vidforge-tracks-"))
         try:
-            splices: dict[str, list[str]] = {}
-            burn = ""
             selection = select_for(config, self.ctx.prober, task.source)
             if selection is not None:
                 apply_style(selection, config, task.source, linkdir)
-                if config.preset.engine is Engine.FFMPEG:
-                    splices, burn = render_ffmpeg(
-                        selection,
-                        task.source,
-                        linkdir,
-                        config.preset.container,
-                        copy_audio=config.preset.copies_audio,
-                        extra_inputs=config.preset.takes_inputs,
-                    )
-                else:
-                    splices = render_handbrake(selection, linkdir)
-                for line in selection.describe():
-                    self.ctx.run_log.write(f"TRACKS    {task.source.name}: {line}")
+            try:
+                plan = plan_encode(
+                    config, self.ctx.prober, task.source, linkdir, selection
+                )
+            except CannotEncode as error:
+                return self._fail(task, str(error))
+            for line in plan.lines:
+                self.ctx.run_log.write(f"PLAN      {task.source.name}: {line}")
+            if (
+                config.replace
+                and plan.picture is not None
+                and plan.picture.wrong_colours
+            ):
+                return self._fail(
+                    task,
+                    "Dolby Vision profile 5 cannot be converted with the right "
+                    "colours, original kept",
+                )
+            keep = reason_to_keep(config, plan, task.size)
+            if keep:
+                # Not remembered: the check is instant, and the answer changes
+                # with the track flags.
+                return self._keep_original(task, keep, remember=False)
 
             run = build_runner(
                 config,
@@ -178,9 +312,11 @@ class Transcoder:
                 progress_proxy,
                 duration=duration,
                 workdir=task.target.parent,
-                splices=splices,
-                burn=burn,
+                splices=plan.splices,
+                burn=plan.burn,
+                inline=plan.inline,
             )
+            task.encoded = True
             with self._lock:
                 self._runs[id(task)] = run
             try:
@@ -213,11 +349,35 @@ class Transcoder:
             quiet_unlink(temp_path)
             return self._fail(task, f"verification failed: {problem}")
 
+        if selection is not None and selection.audio:
+            # Replacing needs every chosen track; otherwise at least one, a
+            # silent movie is never what was asked for.
+            expected = len(selection.audio) if config.replace else 1
+            if not self.ctx.prober.has_audio_tracks(temp_path, expected):
+                quiet_unlink(temp_path)
+                return self._fail(
+                    task, "verification failed: audio tracks are missing in the result"
+                )
+
         try:
             output_size = temp_path.stat().st_size
         except OSError:
             quiet_unlink(temp_path)
             return self._fail(task, "the result disappeared after encoding")
+
+        if config.replace:
+            if _identity(task.source) != before:
+                quiet_unlink(temp_path)
+                return self._fail(
+                    task, "the original changed while it was being encoded, kept"
+                )
+            if output_size >= task.size and not config.allow_larger:
+                quiet_unlink(temp_path)
+                return self._keep_original(
+                    task,
+                    f"original kept: the result is not smaller "
+                    f"({human_size(task.size)} -> {human_size(output_size)})",
+                )
 
         try:
             self._commit(task, temp_path)
@@ -251,11 +411,18 @@ class Transcoder:
             os.replace(temp_path, target)
             return
 
+        # The original is about to go: the result must be on the disk itself,
+        # not only in the write cache, in case the power fails.
+        _flush_to_disk(temp_path)
+
         if source.resolve() == target.resolve():
             # The source is already .mp4: just replace its contents.
             os.replace(temp_path, target)
             return
 
+        if target.exists():
+            # It was not there when the plan was built: not ours to overwrite.
+            raise FileExistsError(f"{target.name} appeared during encoding")
         os.replace(temp_path, target)
         # The result is in place and verified: only now delete the original.
         try:
@@ -264,6 +431,17 @@ class Transcoder:
             self.ctx.run_log.write(
                 f"WARNING   original not deleted: {source} ({error})"
             )
+
+    def _keep_original(
+        self, task: Task, reason: str, remember: bool = True
+    ) -> Task:
+        """Not an error: there is simply nothing to gain from this file."""
+        if remember:
+            self.ctx.journal.record_kept(task.source, self.ctx.config.profile_id)
+        task.state = TaskState.SKIPPED
+        task.reason = reason
+        self.ctx.run_log.write(f"KEPT      {task.source} - {reason}")
+        return task
 
     def _fail(self, task: Task, reason: str) -> Task:
         task.state = TaskState.FAILED
