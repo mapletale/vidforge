@@ -181,6 +181,42 @@ def reason_to_keep(
     return ""
 
 
+def lost_tracks(
+    config: EncodeConfig, prober: Prober, source: Path, result: Path | None = None
+) -> str:
+    """Replace mode with tracks fixed in the preset: what would be gone, or ''.
+
+    Without a result yet, judges by the command itself: no need to encode a
+    whole movie to find out.
+    """
+    if not config.replace or config.preset.supports_tracks:
+        return ""
+    before = prober.tracks(source)
+    if before is None:
+        return ""
+    if result is None:
+        kept = config.preset.fixed_tracks
+    else:
+        after = prober.tracks(result)
+        kept = (len(after.audio), len(after.subtitles)) if after else None
+    if kept is None:
+        return ""
+    lost = [
+        f"{had - has} {kind} track(s)"
+        for kind, had, has in (
+            ("audio", len(before.audio), kept[0]),
+            ("subtitle", len(before.subtitles), kept[1]),
+        )
+        if had > has
+    ]
+    if not lost:
+        return ""
+    return (
+        f"original kept: this preset drops {' and '.join(lost)}, which would be "
+        "lost for good; save to a separate folder instead"
+    )
+
+
 def apply_style(
     selection: TrackSelection, config: EncodeConfig, source: Path, workdir: Path
 ) -> None:
@@ -298,7 +334,9 @@ class Transcoder:
                     "Dolby Vision profile 5 cannot be converted with the right "
                     "colours, original kept",
                 )
-            keep = reason_to_keep(config, plan, task.size)
+            keep = reason_to_keep(config, plan, task.size) or lost_tracks(
+                config, self.ctx.prober, task.source
+            )
             if keep:
                 # Not remembered: the check is instant, and the answer changes
                 # with the track flags.
@@ -371,6 +409,10 @@ class Transcoder:
                 return self._fail(
                     task, "the original changed while it was being encoded, kept"
                 )
+            lost = lost_tracks(config, self.ctx.prober, task.source, temp_path)
+            if lost:
+                quiet_unlink(temp_path)
+                return self._keep_original(task, lost)
             if output_size >= task.size and not config.allow_larger:
                 quiet_unlink(temp_path)
                 return self._keep_original(

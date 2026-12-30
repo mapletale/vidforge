@@ -406,3 +406,45 @@ def test_files_left_alone_do_not_use_up_the_night_limit(tmp_path: Path) -> None:
     states = {task.source.name: task.state for task in plan.tasks}
     assert states["z.mkv"] is TaskState.SUCCESS
     assert states["a.avi"] is TaskState.SKIPPED
+
+
+@pytest.mark.parametrize("encoded_first", [False, True])
+def test_fixed_preset_never_replaces_a_file_with_more_tracks(
+    tmp_path: Path, encoded_first: bool
+) -> None:
+    """A preset with fixed tracks says nothing about the dubs it leaves out."""
+
+    class TwoDubs(OkProber):
+        def inspect(self, path: Path):
+            return None
+
+        def tracks(self, path: Path):
+            count = 2 if path.suffix == ".avi" else 1
+            return SourceTracks(
+                audio=[
+                    Stream(position=i, kind="audio", codec="aac")
+                    for i in range(count)
+                ],
+                subtitles=[],
+            )
+
+    preset = load_registry([BUILTIN_DIR]).get("twitch-push")
+    if encoded_first:  # "-map 0:a" depends on the file: only the result tells
+        args = tuple("0:a" if a == "0:a:0" else a for a in preset.passes[0].args)
+        preset = replace(preset, passes=(replace(preset.passes[0], args=args),))
+        assert preset.fixed_tracks is None
+    context = make_context(tmp_path, SaveMode.REPLACE, TwoDubs())
+    context.config = replace(context.config, preset=preset)
+    source = tmp_path / "movie.avi"
+    source.write_bytes(ORIGINAL)
+    task = Task(source=source, target=tmp_path / "movie.mkv", size=len(ORIGINAL))
+
+    def fake_runner(config, src, destination, log_path, progress, **kwargs):
+        return fake_encoder()(config, src, destination, log_path)
+
+    with mock.patch("vidforge.worker.build_runner", side_effect=fake_runner) as run:
+        Transcoder(context).process(task)
+    assert task.state is TaskState.SKIPPED and "1 audio track" in task.reason
+    assert run.called is encoded_first
+    assert source.read_bytes() == ORIGINAL
+    assert not (tmp_path / "movie.mkv").exists()

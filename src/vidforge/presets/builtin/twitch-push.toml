@@ -1,0 +1,35 @@
+# Constant bitrate files for streaming to Twitch.
+# The stream itself needs no encoding: the finished file is sent as is, see
+# "Streaming to Twitch" in docs/PRESETS.md.
+
+id = "twitch-push"
+name = "Twitch-Push"
+group = "Streaming"
+purpose = "ready for Twitch: 1080p25, constant 5600 kbit/s"
+description = """\
+libx264 High 4.1 at a constant 5600 kbit/s, a keyframe every 2 seconds, AAC stereo \
+320 kbit/s. Other aspect ratios get black bars. Takes the first audio track, no \
+subtitles. About 2.7 GB per hour, whatever the source."""
+
+engine = "ffmpeg"
+suffix = "TWITCH"
+# The ffmpeg manual rules out nal-hrd=cbr in MP4.
+container = "mkv"
+memory_per_job_mb = 1500
+cpu_per_job = 4
+order = 30
+
+[[pass]]
+label = "encoding"
+args = [
+  "-i", "{input}",
+  "-map", "0:v:0", "-map", "0:a:0",
+  "-c:v", "libx264", "-preset", "slow",
+  "-profile:v", "high", "-level", "4.1", "-refs", "4",
+  "-b:v", "5600k", "-maxrate", "5600k", "-minrate", "5600k", "-bufsize", "5600k",
+  "-x264-params", "nal-hrd=cbr:threads={threads}",
+  "-vf", "{deinterlace}scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos{tonemap},pad=1920:1080:(ow-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1",
+  "-r", "25", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
+  "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
+  "{output}",
+]

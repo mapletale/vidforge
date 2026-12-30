@@ -22,6 +22,9 @@ from ..presets.model import Preset
 from ..presets.registry import Registry
 from ..tracks import SubtitleMode, TrackPolicy, parse_languages
 from ..utils import expand_user_path, human_size
+from .presetmenu import manage_presets
+from .prompts import QUESTION_STYLE
+from .prompts import ask as _ask
 from .theme import BANNER
 from .trackwizard import (
     all_tracks_policy,
@@ -29,30 +32,6 @@ from .trackwizard import (
     ask_style,
     ask_tracks_from_files,
 )
-
-QUESTION_STYLE = questionary.Style(
-    [
-        ("qmark", "fg:#7dcfff bold"),
-        ("question", "bold"),
-        ("answer", "fg:#9ece6a bold"),
-        ("pointer", "fg:#bb9af7 bold"),
-        ("highlighted", "fg:#bb9af7 bold"),
-        ("selected", "fg:#9ece6a"),
-        ("separator", "fg:#565f89"),
-        ("instruction", "fg:#565f89"),
-    ]
-)
-
-
-class Cancelled(Exception):
-    """The user aborted the wizard."""
-
-
-def _ask(question):
-    answer = question.ask()
-    if answer is None:
-        raise Cancelled
-    return answer
 
 
 def show_banner(console: Console) -> None:
@@ -85,11 +64,27 @@ def ask_input_dir(console: Console) -> Path:
         console.print(f"[err]Folder not found:[/err] {path}")
 
 
-def ask_profile(registry: Registry) -> Preset:
-    """One list of ready-made presets, in sections by purpose."""
-    if not registry.presets:
-        raise Cancelled
+#: The menu line that is not a preset.
+MANAGE = "manage"
 
+
+def ask_profile(console: Console, registry: Registry) -> Preset:
+    """One list of presets, in sections by purpose, with a door to managing them."""
+    while True:
+        chosen = _ask(
+            questionary.select(
+                "Encoding preset:",
+                choices=profile_choices(registry),
+                style=QUESTION_STYLE,
+                use_shortcuts=False,
+            )
+        )
+        if chosen != MANAGE:
+            return chosen
+        registry = manage_presets(console, leave="Back to choosing a preset")
+
+
+def profile_choices(registry: Registry) -> list:
     choices: list = []
     for title, presets in registry.grouped():
         choices.append(Separator(f"\n  {title}"))
@@ -98,14 +93,10 @@ def ask_profile(registry: Registry) -> Preset:
             label = f"{preset.name:<{width}}  {preset.purpose}".rstrip()
             choices.append(Choice(label, preset))
 
-    return _ask(
-        questionary.select(
-            "Encoding preset:",
-            choices=choices,
-            style=QUESTION_STYLE,
-            use_shortcuts=False,
-        )
-    )
+    choices.append(Separator("\n  Not here?"))
+    choices.append(Choice("Add, copy, edit or delete presets...", MANAGE))
+    return choices
+
 
 def ask_tracks(preset: Preset) -> TrackPolicy:
     """Audio and subtitle languages and subtitle mode. Defaults come from the preset."""
@@ -335,7 +326,7 @@ def ask_save_mode(console: Console) -> SaveMode:
 
 def build_config(console: Console, registry: Registry) -> EncodeConfig:
     input_dir = ask_input_dir(console)
-    preset = ask_profile(registry)
+    preset = ask_profile(console, registry)
     tracks = preset.tracks
     if preset.supports_tracks:
         if ask_all_tracks(preset, _ask, QUESTION_STYLE):

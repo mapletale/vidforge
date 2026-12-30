@@ -134,6 +134,7 @@ More in [docs/PRESETS.md](docs/PRESETS.md#tracks).
 | Constant quality for Fire HD 8 | `firehd8-film-h265`, `firehd8-anim-h265` | the size depends on the movie |
 | Constant quality for a TV, MP4 | `tv-film-h264`, `tv-film-h265` | the size depends on the movie |
 | Subtitles drawn into the picture | `firehd8-film-h265-burn`, `tv-film-h264-burn` | cannot be turned off |
+| Streaming to Twitch | `twitch-push` | 1080p25 at a constant 5600 kbit/s, 2.7 GB per hour |
 | Shrink an archive, lose nothing | `archive-mkv-h265` | original resolution, every track |
 | The smallest file possible | `pocket-480p`, `vhs-320p` | 160 or 50 MB per hour |
 
@@ -181,7 +182,26 @@ disk have not drifted from the code.
 vidforge --list-presets          # ids, names and what each one is for
 ```
 
-Your own preset is a copy of a built-in one in `~/.config/vidforge/presets/`.
+### Your own presets
+
+The last line of the preset menu, or `vidforge presets`, opens a menu to add,
+copy, edit and delete presets. To add one, paste a ready ffmpeg or HandBrakeCLI
+command, whole or only its options:
+
+```bash
+vidforge presets add "My stream" --command '-c:v libx264 -b:v 4500k -c:a aac -b:a 160k'
+vidforge presets copy twitch-push "Twitch 720p"   # a copy to change
+vidforge presets edit twitch-720p                 # opens $EDITOR, checks the result
+vidforge presets show twitch-720p                 # the command it runs
+vidforge presets test twitch-720p                 # encodes two generated seconds
+vidforge presets delete twitch-720p
+```
+
+Codec options are kept as typed; file names are replaced for every file. A new
+or edited preset is tried out right away, and one that does not parse is never
+saved over a working one. Editing a built-in preset saves your version, which is
+used instead; delete it to get the original back. Everything is kept in
+`~/.config/vidforge/presets/` and survives upgrades.
 
 Format, placeholders and examples are in [docs/PRESETS.md](docs/PRESETS.md).
 
@@ -240,7 +260,9 @@ listed as skipped, with the reason in the run log.
 
 MP4 cannot hold bitmap subtitles (PGS, VobSub). A file that would lose them is
 left alone too: use an MKV preset, or say what to do with them, `--subs burn` or
-`--subs none`.
+`--subs none`. The same goes for a preset with fixed tracks, such as
+`twitch-push` or an imported command: a file with more audio or subtitle tracks
+than it keeps is never replaced.
 
 ## Layout
 
@@ -265,13 +287,19 @@ src/vidforge/
 ├── worker.py         processing one file: temp -> verify -> replace
 ├── runner.py         thread pool, limits, signals
 ├── cli.py            command-line arguments and entry point
+├── presetcli.py      the `vidforge presets` commands
 ├── presets/
 │   ├── model.py      preset model and validation
 │   ├── registry.py   finding and loading .toml files
+│   ├── importer.py   an ffmpeg / HandBrakeCLI command -> preset arguments
+│   ├── store.py      adding, copying, editing and deleting user presets
+│   ├── check.py      test encode of a preset
 │   └── builtin/      bundled presets
 └── ui/
     ├── theme.py      palette
+    ├── prompts.py    the look of questions, cancelling
     ├── wizard.py     questionary wizard
+    ├── presetmenu.py preset management menu
     ├── trackwizard.py  track selection based on the real files
     ├── dashboard.py  live rich dashboard
     ├── plain.py      line-by-line output for cron/systemd
@@ -311,7 +339,8 @@ python3 dev/generate_presets.py   # after editing dev/recipes.py
 The tests cover the places where data is easiest to lose: planning
 (`tests/test_discovery.py`), file replacement (`tests/test_worker.py`),
 building the codec command (`tests/test_handbrake.py`), preset parsing and
-limit logic (`tests/test_presets.py`), track selection
+limit logic (`tests/test_presets.py`), importing and managing presets
+(`tests/test_presetstore.py`), track selection
 (`tests/test_tracks.py`), target sizes (`tests/test_sizing.py`), HDR and
 interlacing (`tests/test_picture.py`).
 
@@ -335,6 +364,14 @@ tracks are copied, re-encoded or skipped for each file.
 ```bash
 vidforge -i /media/plex02/Movies -p archive-mkv-h265 --dry-run
 ```
+
+## What's new in 7.5
+
+- `twitch-push`: constant bitrate files ready for streaming to Twitch.
+- Presets are managed in the program: paste an ffmpeg or HandBrakeCLI command,
+  copy, edit, delete, try out. In the wizard or with `vidforge presets`.
+- `--replace` keeps the original when a preset with fixed tracks would drop some
+  of its audio or subtitle tracks.
 
 ## What's new in 7.4
 

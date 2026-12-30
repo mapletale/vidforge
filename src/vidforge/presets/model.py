@@ -117,6 +117,27 @@ class Preset:
         )
 
     @property
+    def fixed_tracks(self) -> tuple[int, int] | None:
+        """At most how many audio and subtitle tracks a fixed command takes.
+
+        None: it depends on the file, or on options not understood here.
+        """
+        if self.supports_tracks or self.engine is not Engine.FFMPEG:
+            return None
+        args = self.passes[-1].args
+        maps = [
+            value
+            for option, value in zip(args, args[1:], strict=False)
+            if option == "-map"
+        ]
+        if not maps:  # ffmpeg takes one track of each kind by itself
+            return 1, 1
+        if not all(re.fullmatch(r"\d+:[a-zA-Z]:\d+\??", value) for value in maps):
+            return None
+        kinds = [value.split(":")[1] for value in maps]
+        return kinds.count("a"), kinds.count("s")
+
+    @property
     def takes_inputs(self) -> bool:
         """The template has {inputs}: external subtitles can become tracks."""
         return any("{inputs}" in spec.args for spec in self.passes)

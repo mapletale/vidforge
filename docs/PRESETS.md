@@ -13,6 +13,32 @@ finds presets on its own and offers them in the menu.
 
 To see what was found: `vidforge --list-presets`
 
+## Managing presets
+
+`vidforge presets` opens a menu; the same is available as commands: `list`,
+`add`, `copy`, `edit`, `show`, `test`, `delete` (`vidforge presets add --help`).
+There is no need to write a file by hand.
+
+`add` takes an ffmpeg or HandBrakeCLI command and turns it into a preset:
+
+- the source and the result become `{input}` and `{output}`. With only options
+  given, they are added;
+- the container comes from the output name or `-f`, otherwise MKV; `--container`
+  overrides it;
+- `-y`, `-loglevel`, `-re` and a stream address are dropped, everything else is
+  kept as typed. An extra input, such as a logo, is used for every file: give
+  its full path;
+- loops, pipes, several outputs and two-pass commands are refused.
+
+The tracks of such a preset are fixed by the command. To choose tracks by
+language, replace the `-map` options with `{maps}`; for HDR and interlaced
+sources add the placeholders [below](#hdr-and-interlacing). `-threads {threads}`
+keeps parallel jobs from competing for the CPU.
+
+`edit` uses `$VISUAL` or `$EDITOR`; a graphical editor has to wait until the file
+is closed, for example `EDITOR="code --wait"`. `add --file preset.toml` takes a
+preset from another computer.
+
 ## Minimal example
 
 ```toml
@@ -53,6 +79,18 @@ E-AC-3, 5.1 at `surround_kbps` (448 by default).
 
 The easiest way to get another size is to copy `movie-1080p-4gb.toml` and change
 `id`, `name`, `suffix` and `movie_mb`.
+
+## Streaming to Twitch
+
+`twitch-push` writes files that already are what Twitch expects, so streaming
+them takes no CPU:
+
+```bash
+ffmpeg -re -i Movie_TWITCH.mkv -c copy -f flv rtmp://live.twitch.tv/app/STREAM_KEY
+```
+
+It takes the first audio track. For another one, copy the preset and change
+`0:a:0` to `0:a:1` for the second track, and so on.
 
 ## HDR and interlacing
 

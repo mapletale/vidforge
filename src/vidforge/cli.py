@@ -22,7 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
         description="Batch video re-encoding (HandBrake / ffmpeg).",
-        epilog="Without arguments, the interactive wizard starts.",
+        epilog="Without arguments, the interactive wizard starts. "
+        "To add, copy, edit or delete presets: vidforge presets --help",
     )
     parser.add_argument("--version", action="version", version=APP_VERSION)
 
@@ -195,6 +196,12 @@ def _track_flags_given(args) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["presets"]:
+        from .presetcli import main as presets_main
+
+        return presets_main(argv[1:])
+
     args = build_parser().parse_args(argv)
     try:  # errors in colours, sizes and track numbers are reported right away
         apply_track_flags(TrackPolicy(), args)
@@ -203,7 +210,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from rich.console import Console
-    from rich.table import Table
 
     from .config import EncodeConfig, SaveMode
     from .cpustat import suggest_jobs
@@ -211,15 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     from .journal import Journal, RunLog
     from .limits import WorkLimit, parse_clock, parse_duration
     from .planner import plan_parallelism
-    from .presets.registry import ensure_user_dir, load_registry
+    from .presets.registry import load_registry
     from .probe import Prober
     from .runner import Runner
     from .ui.dashboard import Dashboard
     from .ui.plain import PlainReporter
+    from .ui.presetmenu import show_list
+    from .ui.prompts import Cancelled
     from .ui.report import render_report
     from .ui.theme import VIDFORGE_THEME
     from .ui.wizard import (
-        Cancelled,
         build_config,
         confirm_start,
         show_banner,
@@ -233,22 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- preset list -------------------------------------------------
     if args.list_presets:
-        for title, presets in registry.grouped():
-            table = Table(
-                title=title, title_justify="left", border_style="panel.border"
-            )
-            table.add_column("id", style="key", no_wrap=True)
-            table.add_column("name", style="value")
-            table.add_column("what it is for")
-            for preset in presets:
-                purpose = preset.purpose
-                if not preset.builtin:
-                    purpose = f"{purpose} [muted]({preset.source})[/muted]".strip()
-                table.add_row(preset.id, preset.name, purpose)
-            console.print(table)
-        console.print(f"[muted]Put your own presets in {ensure_user_dir()}[/muted]")
-        for error in registry.errors:
-            console.print(f"[err]Broken preset:[/err] {error}")
+        show_list(console, registry)
         return 0
 
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
@@ -511,7 +503,13 @@ def show_dry_run(console, config, plan, prober) -> None:
 
     from rich.markup import escape
 
-    from .worker import CannotEncode, plan_encode, reason_to_keep, select_for
+    from .worker import (
+        CannotEncode,
+        lost_tracks,
+        plan_encode,
+        reason_to_keep,
+        select_for,
+    )
 
     console.print(
         f"[brand]Dry run[/brand] · {config.preset.name} · "
@@ -533,7 +531,9 @@ def show_dry_run(console, config, plan, prober) -> None:
             except CannotEncode as error:
                 console.print(f"  [err]{escape(str(error))}[/err]")
                 continue
-        keep = reason_to_keep(config, encode, task.size)
+        keep = reason_to_keep(config, encode, task.size) or lost_tracks(
+            config, prober, task.source
+        )
         if keep:
             console.print(f"  [warn]{escape(keep)}[/warn]")
             continue
