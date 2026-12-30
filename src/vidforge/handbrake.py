@@ -15,9 +15,28 @@ from .process import ManagedProcess, Stopped, iter_chunks, with_priority
 
 _PROGRESS_RE = re.compile(r"(\d{1,3}\.\d{2})\s*%")
 _ETA_RE = re.compile(r"ETA\s+(\d+)h(\d+)m(\d+)s")
+_TASK_RE = re.compile(r"task\s+(\d+)\s+of\s+(\d+)")
+#: Share of the first (analysis, turbo) pass in the time of --multi-pass.
+_FIRST_PASS_SHARE = 0.45
 _FPS_RE = re.compile(r"avg\s+([\d.]+)\s*fps")
 
 ProgressCallback = Callable[[float, float | None, float | None], None]
+
+
+def _across_tasks(
+    line: str, done: float, eta: float | None
+) -> tuple[float, float | None]:
+    """HandBrake counts every pass of --multi-pass from 0 to 100 %."""
+    match = _TASK_RE.search(line)
+    if not match or match.group(2) != "2":
+        return done, eta
+    if match.group(1) == "1":
+        overall = done * _FIRST_PASS_SHARE
+        if eta is not None and done < 1:
+            whole_pass = eta / (1 - done)
+            eta += whole_pass * (1 - _FIRST_PASS_SHARE) / _FIRST_PASS_SHARE
+        return overall, eta
+    return _FIRST_PASS_SHARE + done * (1 - _FIRST_PASS_SHARE), eta
 
 
 class EncoderRun(ManagedProcess):
@@ -96,16 +115,19 @@ class EncoderRun(ManagedProcess):
         match = _PROGRESS_RE.search(stripped)
         if match and "Encoding" in stripped:
             if self.on_progress is not None:
+                inner = float(match.group(1)) / 100
                 eta = None
                 eta_match = _ETA_RE.search(stripped)
                 if eta_match:
                     hours, minutes, seconds = (
                         int(value) for value in eta_match.groups()
                     )
-                    eta = (hours * 3600 + minutes * 60 + seconds) / max(share, 1e-6)
+                    eta = float(hours * 3600 + minutes * 60 + seconds)
+                inner, eta = _across_tasks(stripped, inner, eta)
+                if eta is not None:
+                    eta /= max(share, 1e-6)
                 fps_match = _FPS_RE.search(stripped)
                 fps = float(fps_match.group(1)) if fps_match else None
-                inner = float(match.group(1)) / 100
                 self.on_progress((base + inner * share) * 100, eta, fps)
             return
         log.write(stripped + "\n")

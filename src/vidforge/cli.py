@@ -22,7 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
         description="Batch video re-encoding (HandBrake / ffmpeg).",
-        epilog="Without arguments, the interactive wizard starts.",
+        epilog="Without arguments, the interactive wizard starts. "
+        "To add, copy, edit or delete presets: vidforge presets --help",
     )
     parser.add_argument("--version", action="version", version=APP_VERSION)
 
@@ -35,7 +36,13 @@ def build_parser() -> argparse.ArgumentParser:
     what.add_argument(
         "--replace",
         action="store_true",
-        help="encode in place, deleting the originals",
+        help="encode in place, deleting the originals (an original is kept "
+        "when the result is not smaller)",
+    )
+    what.add_argument(
+        "--allow-larger",
+        action="store_true",
+        help="with --replace: replace even when the result is not smaller",
     )
 
     tracks = parser.add_argument_group(
@@ -189,6 +196,12 @@ def _track_flags_given(args) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["presets"]:
+        from .presetcli import main as presets_main
+
+        return presets_main(argv[1:])
+
     args = build_parser().parse_args(argv)
     try:  # errors in colours, sizes and track numbers are reported right away
         apply_track_flags(TrackPolicy(), args)
@@ -197,7 +210,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from rich.console import Console
-    from rich.table import Table
 
     from .config import EncodeConfig, SaveMode
     from .cpustat import suggest_jobs
@@ -205,15 +217,16 @@ def main(argv: list[str] | None = None) -> int:
     from .journal import Journal, RunLog
     from .limits import WorkLimit, parse_clock, parse_duration
     from .planner import plan_parallelism
-    from .presets.registry import ensure_user_dir, load_registry
+    from .presets.registry import load_registry
     from .probe import Prober
     from .runner import Runner
     from .ui.dashboard import Dashboard
     from .ui.plain import PlainReporter
+    from .ui.presetmenu import show_list
+    from .ui.prompts import Cancelled
     from .ui.report import render_report
     from .ui.theme import VIDFORGE_THEME
     from .ui.wizard import (
-        Cancelled,
         build_config,
         confirm_start,
         show_banner,
@@ -227,23 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---- preset list -------------------------------------------------
     if args.list_presets:
-        table = Table(title="Available presets", border_style="panel.border")
-        table.add_column("id", style="key")
-        table.add_column("name", style="value")
-        table.add_column("engine", style="muted")
-        table.add_column("source", style="muted", overflow="fold")
-        for preset in registry.presets:
-            table.add_row(
-                preset.id,
-                preset.name,
-                preset.engine.value
-                + (f" ×{len(preset.passes)}" if preset.multipass else ""),
-                "built-in" if preset.builtin else str(preset.source),
-            )
-        console.print(table)
-        console.print(f"[muted]Put your own presets in {ensure_user_dir()}[/muted]")
-        for error in registry.errors:
-            console.print(f"[err]Broken preset:[/err] {error}")
+        show_list(console, registry)
         return 0
 
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
@@ -306,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             limit=limit,
             nice=args.nice,
             idle_io=args.idle_io,
+            allow_larger=args.allow_larger,
             track_policy=apply_track_flags(preset.tracks, args),
         )
     else:
@@ -329,6 +327,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"[err]Required tool not found:[/err] {name}\n"
                 f"[muted]{engine_report.hints[name]}[/muted]"
             )
+        return 1
+    if config.preset.size is not None and not report.has_ffprobe:
+        console.print(
+            "[err]This preset requires ffprobe:[/err] the bitrate for the "
+            "target size is computed from the duration."
+        )
         return 1
     if config.replace and not report.has_ffprobe:
         console.print(
@@ -475,6 +479,8 @@ def replace_runtime_flags(config, args):
         changes["nice"] = args.nice
     if args.idle_io:
         changes["idle_io"] = True
+    if args.allow_larger:
+        changes["allow_larger"] = True
     if args.jobs:
         # Threads per job are recomputed for the new number of jobs,
         # otherwise the CPU would be overloaded.
@@ -497,8 +503,13 @@ def show_dry_run(console, config, plan, prober) -> None:
 
     from rich.markup import escape
 
-    from .tracks import render_ffmpeg
-    from .worker import select_for
+    from .worker import (
+        CannotEncode,
+        lost_tracks,
+        plan_encode,
+        reason_to_keep,
+        select_for,
+    )
 
     console.print(
         f"[brand]Dry run[/brand] · {config.preset.name} · "
@@ -512,17 +523,21 @@ def show_dry_run(console, config, plan, prober) -> None:
         selection = select_for(config, prober, task.source)
         if selection is None:
             console.print("  [muted]tracks are fixed in the preset itself[/muted]")
-            continue
-        if config.preset.engine.value == "ffmpeg":
-            # Rendering adds notes of its own (audio re-encoded for MP4...).
-            with tempfile.TemporaryDirectory(prefix="vidforge-dry-") as linkdir:
-                render_ffmpeg(
-                    selection, task.source, Path(linkdir),
-                    config.preset.container,
-                    copy_audio=config.preset.copies_audio,
-                    extra_inputs=config.preset.takes_inputs,
+        with tempfile.TemporaryDirectory(prefix="vidforge-dry-") as linkdir:
+            try:
+                encode = plan_encode(
+                    config, prober, task.source, Path(linkdir), selection
                 )
-        for line in selection.describe():
+            except CannotEncode as error:
+                console.print(f"  [err]{escape(str(error))}[/err]")
+                continue
+        keep = reason_to_keep(config, encode, task.size) or lost_tracks(
+            config, prober, task.source
+        )
+        if keep:
+            console.print(f"  [warn]{escape(keep)}[/warn]")
+            continue
+        for line in encode.lines:
             style = "warn" if line.startswith("!") else "muted"
             console.print(f"  [{style}]{escape(line)}[/{style}]")
 

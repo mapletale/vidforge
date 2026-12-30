@@ -13,11 +13,39 @@ finds presets on its own and offers them in the menu.
 
 To see what was found: `vidforge --list-presets`
 
+## Managing presets
+
+`vidforge presets` opens a menu; the same is available as commands: `list`,
+`add`, `copy`, `edit`, `show`, `test`, `delete` (`vidforge presets add --help`).
+There is no need to write a file by hand.
+
+`add` takes an ffmpeg or HandBrakeCLI command and turns it into a preset:
+
+- the source and the result become `{input}` and `{output}`. With only options
+  given, they are added;
+- the container comes from the output name or `-f`, otherwise MKV; `--container`
+  overrides it;
+- `-y`, `-loglevel`, `-re` and a stream address are dropped, everything else is
+  kept as typed. An extra input, such as a logo, is used for every file: give
+  its full path;
+- loops, pipes, several outputs and two-pass commands are refused.
+
+The tracks of such a preset are fixed by the command. To choose tracks by
+language, replace the `-map` options with `{maps}`; for HDR and interlaced
+sources add the placeholders [below](#hdr-and-interlacing). `-threads {threads}`
+keeps parallel jobs from competing for the CPU.
+
+`edit` uses `$VISUAL` or `$EDITOR`; a graphical editor has to wait until the file
+is closed, for example `EDITOR="code --wait"`. `add --file preset.toml` takes a
+preset from another computer.
+
 ## Minimal example
 
 ```toml
 id = "my-tiny"                    # lowercase latin letters, digits, . - _
 name = "My tiny format"           # shown in the menu
+group = "My presets"              # menu section, "Your presets" by default
+purpose = "for the kitchen tablet" # one short line next to the name
 description = "What it is and when to use it"
 
 engine = "ffmpeg"                 # ffmpeg | handbrake
@@ -29,6 +57,55 @@ order = 50                        # lower means higher in the menu
 [[pass]]
 args = ["-i", "{input}", "-c:v", "libx265", "-crf", "30", "{output}"]
 ```
+
+`hidden = true` keeps a preset out of the wizard; `-p id` still works.
+
+## File size
+
+With a `[size]` table the video bitrate is computed for each file and put in
+place of `{video_kbps}`:
+
+```toml
+[size]
+movie_mb = 3072          # the whole file, 3 GB; or mb_per_hour = 1500
+min_video_kbps = 1000    # a long movie outgrows the size rather than fall apart
+max_video_kbps = 12000   # a short clip does not need more
+audio_kbps = 160         # per track, if args encode audio with a fixed bitrate
+```
+
+Without `audio_kbps` (HandBrake presets only) the program itself adds `-E`,
+`-B` and `--mixdown` after `{audio}`: compact tracks are copied, the rest become
+E-AC-3, 5.1 at `surround_kbps` (448 by default).
+
+The easiest way to get another size is to copy `movie-1080p-4gb.toml` and change
+`id`, `name`, `suffix` and `movie_mb`.
+
+## Streaming to Twitch
+
+`twitch-push` writes files that already are what Twitch expects, so streaming
+them takes no CPU:
+
+```bash
+ffmpeg -re -i Movie_TWITCH.mkv -c copy -f flv rtmp://live.twitch.tv/app/STREAM_KEY
+```
+
+It takes the first audio track. For another one, copy the preset and change
+`0:a:0` to `0:a:1` for the second track, and so on.
+
+## HDR and interlacing
+
+`hdr = "sdr"` (default) converts HDR sources to SDR, `hdr = "keep"` leaves them.
+The filters go where the template has these placeholders, and are empty for an
+ordinary source:
+
+| Placeholder | HandBrake | ffmpeg |
+| --- | --- | --- |
+| `{filters}` | `--comb-detect --decomb`, `--colorspace ...` | a complete `-vf ...`; only for templates without their own `-vf` |
+| `{deinterlace}` | - | start of a `-vf` chain: `"{deinterlace}scale=1280:-2{tonemap}{burn}"` |
+| `{tonemap}` | - | after scaling, before `{burn}` |
+| `{hdr_metadata}` | - | end of `-x265-params`: HDR10 metadata when HDR is kept |
+
+A preset without them works as before and leaves the picture alone.
 
 ## Multiple passes
 
@@ -64,9 +141,11 @@ args = ["-i", "{input}", "-x265-params", "pass=2:stats={passlog}", "{output}"]
 | `{subtitles}` | selected subtitles (HandBrake), as a separate argument |
 | `{inputs}` | external subtitle files as extra `-i` inputs (ffmpeg), right after `"-i", "{input}"` |
 | `{maps}` | `-map` and per-track codecs for video, audio and subtitles (ffmpeg), as a separate argument |
+| `{video_kbps}` | video bitrate computed from the `[size]` table |
+| `{filters}`, `{deinterlace}`, `{tonemap}`, `{hdr_metadata}` | see [HDR and interlacing](#hdr-and-interlacing) |
 | `{burn}` | tail of the `-vf` chain for burning subtitles (ffmpeg), usually empty |
 
-`{audio}`, `{subtitles}`, `{inputs}` and `{maps}` must be separate list
+`{audio}`, `{subtitles}`, `{inputs}`, `{maps}` and `{filters}` must be separate list
 items: they expand into several arguments or disappear entirely. `{inputs}`
 has to come before any output option (ffmpeg would read those as options of
 the extra input). Put `{maps}` after the generic codec options such as

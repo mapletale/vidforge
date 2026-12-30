@@ -40,6 +40,8 @@ class EncodeConfig:
     limit: WorkLimit = field(default_factory=WorkLimit)
     nice: int = 0
     idle_io: bool = False
+    #: In replace mode, replace even when the result is not smaller.
+    allow_larger: bool = False
     #: None means: take the track policy from the preset.
     track_policy: TrackPolicy | None = None
 

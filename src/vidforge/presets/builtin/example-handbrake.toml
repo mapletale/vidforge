@@ -4,6 +4,8 @@
 
 id = "hb-tv-1080p-h264"
 name = "HandBrake TV 1080p H.264"
+hidden = true  # not offered in the wizard
+purpose = "a template for your own preset"
 description = "Example: the same HandBrakeCLI call, described in a file."
 
 engine = "handbrake"
@@ -19,7 +21,7 @@ subtitles = "soft"
 label = "encoding"
 args = [
   "-i", "{input}", "-o", "{output}", "-O",
-  "--crop", "auto", "--rate", "auto", "--vfr",
+  "--crop", "auto", "--rate", "auto", "--vfr", "{filters}",
   "--maxWidth", "1920", "--maxHeight", "1080",
   "{audio}",
   "-E", "copy", "--audio-fallback", "av_aac", "-B", "448",

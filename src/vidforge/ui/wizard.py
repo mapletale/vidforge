@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import questionary
-from questionary import Choice
+from questionary import Choice, Separator
 from rich.align import Align
 from rich.console import Console, Group
 from rich.panel import Panel
@@ -22,6 +22,9 @@ from ..presets.model import Preset
 from ..presets.registry import Registry
 from ..tracks import SubtitleMode, TrackPolicy, parse_languages
 from ..utils import expand_user_path, human_size
+from .presetmenu import manage_presets
+from .prompts import QUESTION_STYLE
+from .prompts import ask as _ask
 from .theme import BANNER
 from .trackwizard import (
     all_tracks_policy,
@@ -29,30 +32,6 @@ from .trackwizard import (
     ask_style,
     ask_tracks_from_files,
 )
-
-QUESTION_STYLE = questionary.Style(
-    [
-        ("qmark", "fg:#7dcfff bold"),
-        ("question", "bold"),
-        ("answer", "fg:#9ece6a bold"),
-        ("pointer", "fg:#bb9af7 bold"),
-        ("highlighted", "fg:#bb9af7 bold"),
-        ("selected", "fg:#9ece6a"),
-        ("separator", "fg:#565f89"),
-        ("instruction", "fg:#565f89"),
-    ]
-)
-
-
-class Cancelled(Exception):
-    """The user aborted the wizard."""
-
-
-def _ask(question):
-    answer = question.ask()
-    if answer is None:
-        raise Cancelled
-    return answer
 
 
 def show_banner(console: Console) -> None:
@@ -85,30 +64,39 @@ def ask_input_dir(console: Console) -> Path:
         console.print(f"[err]Folder not found:[/err] {path}")
 
 
-def ask_profile(registry: Registry) -> Preset:
-    """A flat list of ready-made presets, without nested toggles."""
-    if not registry.presets:
-        raise Cancelled
+#: The menu line that is not a preset.
+MANAGE = "manage"
 
-    choices = []
-    for preset in registry.presets:
-        marks = [preset.engine.value]
-        if preset.multipass:
-            marks.append(f"{len(preset.passes)} passes")
-        if not preset.builtin:
-            marks.append("custom")
-        choices.append(
-            Choice(f"{preset.name}   [{', '.join(marks)}]", preset)
-        )
 
-    return _ask(
-        questionary.select(
-            "Encoding preset:",
-            choices=choices,
-            style=QUESTION_STYLE,
-            use_shortcuts=False,
+def ask_profile(console: Console, registry: Registry) -> Preset:
+    """One list of presets, in sections by purpose, with a door to managing them."""
+    while True:
+        chosen = _ask(
+            questionary.select(
+                "Encoding preset:",
+                choices=profile_choices(registry),
+                style=QUESTION_STYLE,
+                use_shortcuts=False,
+            )
         )
-    )
+        if chosen != MANAGE:
+            return chosen
+        registry = manage_presets(console, leave="Back to choosing a preset")
+
+
+def profile_choices(registry: Registry) -> list:
+    choices: list = []
+    for title, presets in registry.grouped():
+        choices.append(Separator(f"\n  {title}"))
+        width = max(len(preset.name) for preset in presets)
+        for preset in presets:
+            label = f"{preset.name:<{width}}  {preset.purpose}".rstrip()
+            choices.append(Choice(label, preset))
+
+    choices.append(Separator("\n  Not here?"))
+    choices.append(Choice("Add, copy, edit or delete presets...", MANAGE))
+    return choices
+
 
 def ask_tracks(preset: Preset) -> TrackPolicy:
     """Audio and subtitle languages and subtitle mode. Defaults come from the preset."""
@@ -314,7 +302,8 @@ def ask_save_mode(console: Console) -> SaveMode:
             Text.from_markup(
                 "The original is deleted [warn]only[/warn] after the result\n"
                 "has been encoded, verified with ffprobe and moved into place.\n"
-                "Files that fail to encode are left untouched.\n\n"
+                "Files that fail to encode or would not get smaller are\n"
+                "left untouched.\n\n"
                 "[err]Deletion of already processed files cannot be undone.[/err]\n"
                 "Having a backup is recommended."
             ),
@@ -337,7 +326,7 @@ def ask_save_mode(console: Console) -> SaveMode:
 
 def build_config(console: Console, registry: Registry) -> EncodeConfig:
     input_dir = ask_input_dir(console)
-    preset = ask_profile(registry)
+    preset = ask_profile(console, registry)
     tracks = preset.tracks
     if preset.supports_tracks:
         if ask_all_tracks(preset, _ask, QUESTION_STYLE):
@@ -384,6 +373,8 @@ def summary_panel(config: EncodeConfig, plan, free_bytes: int) -> Panel:
     )
     if preset.description:
         table.add_row("", f"[muted]{preset.description}[/muted]")
+    if preset.size is not None:
+        table.add_row("File size", preset.size.describe())
     if preset.supports_tracks:
         table.add_row("Tracks", config.tracks.describe())
     else:

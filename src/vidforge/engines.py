@@ -33,6 +33,7 @@ def build_runner(
     workdir: Path | None = None,
     splices: dict[str, list[str]] | None = None,
     burn: str = "",
+    inline: dict[str, str] | None = None,
 ) -> Runner:
     preset = config.preset
     threads = config.threads_per_job
@@ -50,6 +51,7 @@ def build_runner(
             idle_io=config.idle_io,
             splices=splices,
             burn=burn,
+            inline=inline,
         )
 
     values = Substitutions(
@@ -60,6 +62,7 @@ def build_runner(
         threads=threads,
         splices=dict(splices or {}),
         burn=burn,
+        inline=dict(inline or {}),
     )
     commands = [
         [Engine.HANDBRAKE.binary, *expand(spec.args, values)]

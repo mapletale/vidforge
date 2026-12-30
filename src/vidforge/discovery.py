@@ -7,6 +7,8 @@ our own temporary files from a previous run.
 
 from __future__ import annotations
 
+import os
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
@@ -37,6 +39,8 @@ class Task:
     reason: str = ""
     elapsed: float = 0.0
     output_size: int = 0
+    #: The encoder was started for this file.
+    encoded: bool = False
 
     @property
     def display_name(self) -> str:
@@ -104,15 +108,35 @@ def find_videos(root: Path, exclude_dirs: set[Path] | None = None) -> list[Path]
     return sorted(found)
 
 
+def temp_name(suffix: str) -> str:
+    """Temporary file name; the process id tells live files from leftovers."""
+    return f"{TMP_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:12]}{suffix}"
+
+
+def _is_in_use(path: Path) -> bool:
+    """The file belongs to a run that is still working (nested folders)."""
+    pid, dash, _ = path.name[len(TMP_PREFIX):].partition("-")
+    if not dash or not pid.isdigit() or int(pid) == os.getpid():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
 def find_stale_temp_files(roots: set[Path]) -> list[Path]:
-    """Unfinished files from interrupted runs."""
+    """Unfinished files from interrupted runs, not from ones still working."""
     stale: list[Path] = []
     for root in roots:
         if not root.exists():
             continue
         try:
             stale.extend(
-                p for p in root.rglob(f"{TMP_PREFIX}*") if p.is_file()
+                p for p in root.rglob(f"{TMP_PREFIX}*")
+                if p.is_file() and not _is_in_use(p)
             )
         except OSError:
             continue
@@ -146,6 +170,16 @@ def build_plan(config: EncodeConfig, journal, prober) -> Plan:
         if journal.was_produced(source):
             task.state = TaskState.SKIPPED
             task.reason = "already re-encoded earlier"
+            plan.tasks.append(task)
+            continue
+
+        if (
+            config.replace
+            and not config.allow_larger
+            and journal.was_kept(source, config.profile_id)
+        ):
+            task.state = TaskState.SKIPPED
+            task.reason = "original kept earlier: re-encoding does not make it smaller"
             plan.tasks.append(task)
             continue
 

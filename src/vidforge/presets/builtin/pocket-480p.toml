@@ -2,7 +2,9 @@
 # but the file is still tiny. Two passes, bitrate-limited.
 
 id = "pocket-480p"
-name = "Pocket 480p - very compact but watchable"
+name = "Pocket 480p"
+group = "Very small files (MP4)"
+purpose = "phone, about 160 MB per hour, watchable"
 description = """\
 libx265 300 kbit/s in two passes, stereo audio 64 kbit/s. \
 A 90-minute movie comes out at about 250 MB. A sensible minimum if \
@@ -14,7 +16,7 @@ container = "mp4"
 # 854x480 parallelises only slightly better than 320p.
 cpu_per_job = 2
 memory_per_job_mb = 900
-order = 60
+order = 311
 
 # Tracks: one audio track (the first matching --audio-lang, otherwise the
 # default track), text subtitles as tracks.
@@ -31,7 +33,7 @@ weight = 0.7
 args = [
   "-i", "{input}",
   "-map", "0:V:0",
-  "-vf", "scale=854:-2{burn}",
+  "-vf", "{deinterlace}scale=854:-2{tonemap}{burn}",
   "-c:v", "libx265", "-b:v", "300k", "-preset", "slow",
   "-x265-params", "pass=1:stats={passlog}:pools={threads}",
   "-an", "-f", "null", "{null}",
@@ -43,7 +45,7 @@ weight = 1.0
 args = [
   "-i", "{input}",
   "{maps}",
-  "-vf", "scale=854:-2{burn}",
+  "-vf", "{deinterlace}scale=854:-2{tonemap}{burn}",
   "-c:v", "libx265", "-b:v", "300k", "-preset", "slow",
   "-x265-params", "pass=2:stats={passlog}:pools={threads}",
   "-c:a", "aac", "-b:a", "64k", "-ac", "2",

@@ -315,6 +315,11 @@ def test_bad_subtitle_mode_is_rejected() -> None:
 
 def test_every_builtin_preset_supports_tracks() -> None:
     for preset in load_registry([BUILTIN_DIR]).presets:
+        # A stream has exactly one audio track and no subtitle tracks, also
+        # when "All tracks" is chosen in the wizard.
+        if preset.id == "twitch-push":
+            assert preset.fixed_tracks == (1, 0)
+            continue
         assert preset.supports_tracks, preset.id
 
 

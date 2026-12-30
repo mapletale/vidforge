@@ -21,6 +21,8 @@ except ModuleNotFoundError:  # pragma: no cover
         tomllib = None  # type: ignore[assignment]
 
 from ..constants import APP_NAME
+from ..picture import HdrPolicy
+from ..sizing import SizeTarget
 from ..tracks import (
     SubtitleMode,
     SubtitleStyle,
@@ -32,6 +34,8 @@ from ..tracks import (
 from .model import Engine, PassSpec, Preset, PresetError, validate_preset
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
+#: Menu section for presets that do not name one.
+OTHER_GROUP = "Your presets"
 
 
 def user_presets_dir() -> Path:
@@ -58,6 +62,15 @@ class Registry:
             if preset.id == preset_id:
                 return preset
         return None
+
+    def grouped(self) -> list[tuple[str, list[Preset]]]:
+        """Presets for the menu, section by section, without hidden ones."""
+        sections: dict[str, list[Preset]] = {}
+        for preset in self.presets:
+            if not preset.hidden:
+                title = preset.group or OTHER_GROUP
+                sections.setdefault(title, []).append(preset)
+        return list(sections.items())
 
     @property
     def ids(self) -> list[str]:
@@ -114,6 +127,29 @@ def _parse_tracks(data: dict, source: Path | str) -> TrackPolicy:
     )
 
 
+def _parse_size(data: dict, source: Path | str) -> SizeTarget | None:
+    raw = data.get("size")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise PresetError(source, "size must be a table: [size]")
+    allowed = set(SizeTarget.__dataclass_fields__)
+    for key, value in raw.items():
+        if key not in allowed:
+            raise PresetError(
+                source, f"size: unknown field {key}; allowed: "
+                + ", ".join(sorted(allowed))
+            )
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise PresetError(source, f"size: {key} must be a whole number")
+    target = SizeTarget(**raw)
+    if bool(target.movie_mb) == bool(target.mb_per_hour):
+        raise PresetError(source, "size: set either movie_mb or mb_per_hour")
+    if not 0 < target.min_video_kbps <= target.max_video_kbps:
+        raise PresetError(source, "size: min_video_kbps must be below max_video_kbps")
+    return target
+
+
 def parse_preset(data: dict, source: Path | str, builtin: bool = False) -> Preset:
     if not isinstance(data, dict):
         raise PresetError(source, "expected a table of parameters")
@@ -152,6 +188,12 @@ def parse_preset(data: dict, source: Path | str, builtin: bool = False) -> Prese
         )
 
     tracks = _parse_tracks(data, source)
+    try:
+        hdr = HdrPolicy(str(data.get("hdr", HdrPolicy.SDR.value)).lower())
+    except ValueError:
+        raise PresetError(
+            source, f"hdr = {data['hdr']!r}; allowed: sdr, keep"
+        ) from None
 
     preset = Preset(
         id=str(data["id"]).strip().lower(),
@@ -163,6 +205,11 @@ def parse_preset(data: dict, source: Path | str, builtin: bool = False) -> Prese
         container=str(data.get("container", "mp4")).strip().lstrip("."),
         memory_per_job_mb=int(data.get("memory_per_job_mb", 1500)),
         cpu_per_job=max(1, int(data.get("cpu_per_job", 4))),
+        group=str(data.get("group", "")).strip(),
+        purpose=str(data.get("purpose", "")).strip(),
+        hidden=bool(data.get("hidden", False)),
+        hdr=hdr,
+        size=_parse_size(data, source),
         order=int(data.get("order", 100)),
         source=Path(source) if not isinstance(source, str) else None,
         builtin=builtin,
